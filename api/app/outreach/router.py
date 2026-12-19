@@ -10,10 +10,11 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from .. import config, telegram
-from ..db import (COMPANY_STATUSES, CONTACT_STATUSES, EMAIL_SOURCES, PERSONAS,
-                  PRIORITIES, TEMPLATE_VERSIONS, Company, Contact,
-                  OutreachDraft, SessionLocal)
+from .. import config, gmail, telegram
+from ..db import (COMPANY_STATUSES, CONTACT_STATUSES, DRAFT_STATUSES,
+                  EMAIL_SOURCES, PERSONAS, PRIORITIES, TEMPLATE_VERSIONS,
+                  Company, Contact, Job, OutreachDraft, SessionLocal,
+                  record_send, sends_today)
 from . import drafter
 
 log = logging.getLogger("jobpilot.outreach")
@@ -194,10 +195,11 @@ def update_contact(contact_id: int, body: ContactUpdate) -> dict:
 # ------------------------------------------------------------------- drafts
 
 @router.post("/outreach/draft/{contact_id}")
-def draft_outreach(contact_id: int, version: str | None = Query(default=None)) -> dict:
-    """Generate an outreach draft for a contact. version=A|B|followup;
-    if omitted, picked from persona (eng_manager -> B, everyone else -> A).
-    Drafts are stored and returned — sending is always manual."""
+def draft_outreach(contact_id: int, version: str | None = Query(default=None),
+                   job_id: int | None = Query(default=None)) -> dict:
+    """Generate an outreach draft for a contact. version=A|B|followup|opening;
+    if omitted, picked from persona (eng_manager -> B, everyone else -> A),
+    or 'opening' when a job_id is supplied. Drafts are never auto-sent."""
     with SessionLocal() as s:
         contact = s.get(Contact, contact_id)
         if not contact:
@@ -209,9 +211,16 @@ def draft_outreach(contact_id: int, version: str | None = Query(default=None)) -
                 "(PATCH /contacts/{id}). Hook-less emails are generic spam and burn contacts.",
             )
         if version is None:
-            version = "B" if contact.persona == "eng_manager" else "A"
+            version = ("opening" if job_id
+                       else "B" if contact.persona == "eng_manager" else "A")
         if version not in TEMPLATE_VERSIONS:
             raise HTTPException(400, f"version must be one of {TEMPLATE_VERSIONS}")
+
+        job = s.get(Job, job_id) if job_id else None
+        if job_id and not job:
+            raise HTTPException(404, "job not found")
+        if version == "opening" and job is None:
+            raise HTTPException(400, "version=opening needs a job_id to write about")
 
         original = None
         if version == "followup":
@@ -226,9 +235,11 @@ def draft_outreach(contact_id: int, version: str | None = Query(default=None)) -
             original = {"subject": last.subject, "body": last.body}
 
         company = contact.company.as_dict() if contact.company else {}
+        contact_dict = contact.as_dict() | {"profile": contact.profile_json or {}}
+        job_dict = (job.as_dict() | {"jd_text": job.jd_text or ""}) if job else None
         result = drafter.draft(
-            profile=config.load_profile(), contact=contact.as_dict(),
-            company=company, version=version, original=original,
+            profile=config.load_profile(), contact=contact_dict,
+            company=company, version=version, original=original, job=job_dict,
         )
         if result is None:
             raise HTTPException(502, "drafting failed — check GEMINI_API_KEY and API logs")
@@ -236,6 +247,8 @@ def draft_outreach(contact_id: int, version: str | None = Query(default=None)) -
         row = OutreachDraft(
             contact_id=contact_id, template_version=version,
             subject=result["subject"], body=result["body"],
+            status="draft", job_id=job.id if job else None,
+            to_email=contact.email or "",
         )
         s.add(row)
         if contact.status == "identified":
@@ -339,3 +352,129 @@ def weekly_review() -> dict:
     text = telegram.build_weekly_review(stats)
     sent = telegram.send(text)
     return {"sent": sent, "stats": stats}
+
+
+# ------------------------------------------------- the approve → send gate
+
+@router.get("/outreach/queue")
+def outreach_queue(
+    status: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> list[dict]:
+    """Drafts waiting on a human. Defaults to everything not yet sent."""
+    if status and status not in DRAFT_STATUSES:
+        raise HTTPException(400, f"status must be one of {DRAFT_STATUSES}")
+    with SessionLocal() as s:
+        q = s.query(OutreachDraft)
+        q = (q.filter(OutreachDraft.status == status) if status
+             else q.filter(OutreachDraft.status.in_(["draft", "queued", "approved", "failed"])))
+        rows = q.order_by(OutreachDraft.generated_at.desc()).limit(limit).all()
+        return [r.as_dict() for r in rows]
+
+
+@router.get("/outreach/send-budget")
+def send_budget() -> dict:
+    """How many more emails today's rail allows."""
+    with SessionLocal() as s:
+        used = sends_today(s)
+    return {
+        "sent_today": used,
+        "daily_cap": config.MAX_SENDS_PER_DAY,
+        "remaining": max(0, config.MAX_SENDS_PER_DAY - used),
+        "gmail_configured": gmail.configured(),
+    }
+
+
+@router.post("/outreach/approve/{draft_id}")
+def approve_draft(draft_id: int) -> dict:
+    """Mark a draft fit to send. Separate from sending so the UI can show a
+    reviewed-but-not-yet-sent state, and so approval is always a human act."""
+    with SessionLocal() as s:
+        row = s.get(OutreachDraft, draft_id)
+        if not row:
+            raise HTTPException(404, "draft not found")
+        if row.status == "sent":
+            raise HTTPException(409, "already sent")
+        to = row.to_email or (row.contact.email if row.contact else "")
+        if not to or "@" not in to:
+            raise HTTPException(400, "no email address for this contact — add one first")
+        row.to_email = to
+        row.status = "approved"
+        row.approved_at = datetime.now(timezone.utc)
+        s.commit()
+        return row.as_dict()
+
+
+@router.post("/outreach/discard/{draft_id}")
+def discard_draft(draft_id: int) -> dict:
+    with SessionLocal() as s:
+        row = s.get(OutreachDraft, draft_id)
+        if not row:
+            raise HTTPException(404, "draft not found")
+        if row.status == "sent":
+            raise HTTPException(409, "already sent — cannot discard")
+        row.status = "discarded"
+        s.commit()
+        return row.as_dict()
+
+
+@router.post("/outreach/send/{draft_id}")
+def send_draft(draft_id: int, approve: bool = Query(default=False)) -> dict:
+    """Send an approved draft through Gmail.
+
+    `approve=true` collapses review and send into the single click the
+    dashboard uses — the human is still the one causing it. What cannot be
+    collapsed is the daily cap: it is checked here, server-side, every time.
+    """
+    with SessionLocal() as s:
+        row = s.get(OutreachDraft, draft_id)
+        if not row:
+            raise HTTPException(404, "draft not found")
+        if row.status == "sent":
+            raise HTTPException(409, "already sent")
+        if row.status != "approved" and not approve:
+            raise HTTPException(
+                409, f"draft is '{row.status}' — approve it first, or call with ?approve=true")
+
+        used = sends_today(s)
+        if used >= config.MAX_SENDS_PER_DAY:
+            raise HTTPException(
+                429,
+                f"daily send cap reached ({used}/{config.MAX_SENDS_PER_DAY}). "
+                "This rail is what keeps the sending address out of spam folders.",
+            )
+
+        contact = row.contact
+        to = row.to_email or (contact.email if contact else "")
+        if not to or "@" not in to:
+            raise HTTPException(400, "no email address for this contact")
+
+        ok, detail = gmail.send(to, row.subject or "", row.body or "")
+        now = datetime.now(timezone.utc)
+        if not ok:
+            row.status = "failed"
+            row.error = detail[:2000]
+            s.commit()
+            raise HTTPException(502, f"send failed: {detail}")
+
+        row.status = "sent"
+        row.sent_at = now
+        row.gmail_message_id = detail
+        row.error = ""
+        row.to_email = to
+        if row.approved_at is None:
+            row.approved_at = now
+        record_send(s, row.id, to)
+
+        # Stamping date_sent is what puts this contact into the follow-up
+        # queue five days from now — no separate scheduler needed.
+        if contact:
+            if contact.date_sent is None:
+                contact.date_sent = now
+            if contact.status in ("identified", "drafted"):
+                contact.status = "sent"
+            if contact.company and contact.company.status in ("not_started", "researching"):
+                contact.company.status = "outreaching"
+        s.commit()
+        return row.as_dict() | {"sent_today": used + 1,
+                                "remaining_today": max(0, config.MAX_SENDS_PER_DAY - used - 1)}

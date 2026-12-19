@@ -1,123 +1,213 @@
-# 🛩️ JobPilot — Your AI Job-Hunt Copilot
+# 🛩️ JobPilot — automated job sourcing, scoring and outreach
 
-Every morning at 8 AM, JobPilot scans the career boards of your target companies, scores every new opening against your resume with an LLM, and sends you a Telegram digest: **which roles to apply to today, why you fit, what your gaps are, and a ready-to-use pitch line.**
+Every morning at 8, JobPilot pulls openings from six job sources, normalizes
+them into one schema, deduplicates them, scores each against your resume with
+an LLM, finds the humans hiring for the best ones, writes each of them a
+personalized email grounded in their actual profile — and then stops and waits
+for you to press send.
 
-And when applying isn't enough, the **Outreach Engine** turns cold email into a tracked pipeline: 50 tiered target companies, real-human contacts with hooks, LLM-drafted personalized emails (A/B templates + follow-ups), follow-up discipline, weekly reply-rate reviews, and a styled Excel tracker generated from the live DB.
-
-Built end-to-end at **Rs. 0/month**: self-hosted n8n + FastAPI + Gemini free tier + Telegram + free public ATS APIs.
-
-## Architecture
+A web dashboard sits on top of it. Everything runs on free tiers.
 
 ```
-n8n (cron)
-   ├─ daily 8 AM ──► POST /pipeline/run
-   │                   ├─► /ingest   Greenhouse · Lever · Ashby · SmartRecruiters
-   │                   │             · Workable · JSearch* ──► dedup ──► DB
-   │                   ├─► /score    Gemini Flash (structured JSON) ──► fit %, gaps, pitch
-   │                   └─► /digest   Telegram: today's roles + follow-ups due ☀️
-   │
-   └─ Monday 9 AM ──► POST /outreach/weekly-review ──► Telegram: sends, replies, reply-rate 📊
-
-you (manually, ~30 min/day)
-   └─ find contacts ──► POST /contacts (with a hook) ──► POST /outreach/draft/{id}
-        ──► review, send from YOUR inbox ──► PATCH status=sent ──► follow-ups surface in 5 days
+Cloud Scheduler ──08:00──► POST /pipeline/run?autopilot=true
+                              │
+                              ├─ /ingest    6 sources ─► normalize ─► dedup ─► DB
+                              ├─ /score     Gemini flash-lite ─► fit %, gaps, pitch
+                              ├─ autopilot  Apollo/PDL ─► grounded hook ─► draft ─► QUEUE
+                              └─ /digest    Telegram briefing
+                                                 │
+Next.js dashboard ◄──── you review the queue ────┘
+      └─ one click ─► Gmail API ─► sent ─► follow-up surfaces in 5 days
 ```
 
-- **n8n** — orchestration (schedule, retries, observability)
-- **FastAPI** — ingestion, scoring, outreach tracking, exports
-- **Gemini Flash (free tier)** — JD-vs-profile scoring + outreach drafting, plain httpx REST
-- **SQLite → Supabase Postgres** — jobs, companies, contacts, drafts; dedup hashing; status pipelines
-- **Zero scraping** — official public JSON endpoints only. *JSearch (RapidAPI free tier, ~200 req/month) optionally adds Google-for-Jobs results — which include LinkedIn/Naukri/Indeed postings — through an API, not a scraper. Skipped unless `RAPIDAPI_KEY` is set.
+| | |
+|---|---|
+| **API** | FastAPI · SQLAlchemy · httpx — 31 endpoints |
+| **Dashboard** | Next.js 15 · React 19 · TypeScript, no UI framework |
+| **LLM** | Gemini free tier, two models by task |
+| **Data** | SQLite locally → Supabase Postgres in production |
+| **Sourcing** | Apollo + People Data Labs, free tiers, budget-tracked |
+| **Send** | Gmail API, `gmail.send` scope only, human-approved, capped |
+| **Schedule** | Cloud Scheduler (2 of 3 free jobs) · n8n still works locally |
+| **Tests** | 71 passing |
 
-## Quick start
+## What it will not do
+
+These are deliberate and enforced in code, not just documented.
+
+- **It never sends without you.** Every email requires an explicit approve or
+  send call. There is a test asserting an unapproved draft is refused.
+- **It caps sends at 10/day**, server-side. Cold email at volume is how a
+  sending address gets classified as spam.
+- **It refuses to invent things about people.** The hook generator must return
+  the concrete fact its line rests on; if it can't, the draft is skipped
+  rather than written vaguely. A hallucinated hook is a message that
+  confidently tells a stranger something untrue about themselves.
+- **It does not scrape LinkedIn.** LinkedIn sued Proxycurl — the largest
+  commercial LinkedIn data API — and it shut down in 2025. Scraping with your
+  own account risks the account your job search depends on. Licensed
+  providers return the same fields for free at this volume.
+- **No tracking pixels.** First-touch emails are plain text, no HTML, no links.
+
+## Quick start (local)
 
 ```bash
-cp .env.example .env        # fill in GEMINI_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
-docker compose up --build   # starts API (:8000) and n8n (:5678)
+cp .env.example .env          # GEMINI_API_KEY and TELEGRAM_* are enough to begin
+docker compose up --build     # API :8000, dashboard :3000
 ```
 
-Then:
-1. Open n8n at `http://localhost:5678` → import `n8n/daily_pipeline.json` **and** `n8n/weekly_outreach_review.json` → activate both.
-2. Edit `profile/profile.json` (your resume, structured), `profile/targets.json` (board slugs + JSearch queries) and `profile/companies.json` (your 50 outreach targets).
-3. Seed and test:
+Or without Docker:
 
 ```bash
-curl -X POST http://localhost:8000/companies/seed     # load the 50 target companies
-curl -X POST http://localhost:8000/pipeline/run       # full daily run, right now
+# API
+cd api && python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+set -a && . ../.env && set +a
+export DATABASE_URL="sqlite:///$(cd .. && pwd)/data/jobpilot.db"
+.venv/bin/python -m uvicorn app.main:app --port 8000
+
+# Dashboard, in another shell
+cd web && npm install
+JOBPILOT_API_URL=http://localhost:8000 npm run dev
 ```
 
-### Getting the free keys (5 minutes)
-- **Gemini:** https://aistudio.google.com/apikey (free tier: 1,500 req/day)
-- **Telegram:** message `@BotFather` → `/newbot` → copy token. Message your bot once, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` to find your `chat_id`.
-- **JSearch (optional):** subscribe to the free tier at rapidapi.com → `RAPIDAPI_KEY`.
+Then open http://localhost:3000, click **Seed from companies.json** on the
+Companies page, and **Fetch new jobs** on Today.
+
+### Free keys, in order of usefulness
+
+| Key | Where | Free tier | Without it |
+|---|---|---|---|
+| `GEMINI_API_KEY` | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) | generous | nothing scores or drafts |
+| `TELEGRAM_*` | `@BotFather` → `/newbot` | unlimited | digest logs instead of sending |
+| `APOLLO_API_KEY` | app.apollo.io → Settings → Integrations | 75 credits/mo | autopilot can't find people |
+| `PDL_API_KEY` | dashboard.peopledatalabs.com | 100 lookups/mo, no card | thinner personalization |
+| `GOOGLE_*` | Cloud Console → Gmail API | free | drafts queue but can't send |
+| `RAPIDAPI_KEY` | rapidapi.com → JSearch | ~200 req/mo | no LinkedIn/Naukri job coverage |
+
+## The dashboard
+
+- **Today** — counts, pipeline buttons, best open roles, what's waiting on you.
+- **Jobs** — every opening with its score, matched skills and gaps. *Find
+  contacts & draft* runs autopilot for that one role.
+- **Outreach** — the queue. Edit any draft inline, then **Approve & send**.
+  Shows how many sends the daily cap has left.
+- **Companies** — the 50 tiered targets, editable status and priority.
+- **Settings** — what the running API can actually do, and how much free tier
+  is left this month.
+
+The browser never holds the API token. Every call goes through a Next.js
+route handler that attaches it server-side.
+
+## How the pieces work
+
+### Ingest — six shapes into one
+`api/app/ingest/sources.py`. Greenhouse, Lever, Ashby, SmartRecruiters,
+Workable and JSearch each return different JSON; one adapter per source maps
+them to `{source, company, title, location, url, jd_text}`. Each fetcher is
+individually wrapped, so a board that 404s logs a warning and the run
+continues. SmartRecruiters filters on title *before* fetching descriptions,
+because its list endpoint doesn't include them.
+
+### Dedup — content hash, not URL
+`sha256("company|title|location".lower())` on a unique index. URL and
+description are excluded on purpose: the same role appears on multiple boards
+with different URLs, so hashing those would defeat deduplication entirely.
+`session.flush()` after insert catches duplicates within a single batch.
+
+### Score — cheap filter, then expensive judge
+A keyword pre-filter on title and location removes the obviously irrelevant
+for free. Only survivors reach Gemini, one JD per call, 6s apart to stay
+inside the rate limit. `responseMimeType: application/json` plus a try/except
+plus value clamping means a bad response can't corrupt a row — the job stays
+unscored and retries tomorrow.
+
+### Sourcing — free tiers, spent carefully
+`api/app/sourcing/`. Apollo's people-search costs **0 credits**, so searching
+is free; only revealing an email costs one of the 75 monthly credits. PDL adds
+profile depth for personalization but masks emails on its free plan. A local
+ledger (`provider_usage`) refuses calls that would exceed a budget, because
+finding out via a 402 mid-run is worse.
+
+### The hook — the part that makes it work
+`api/app/outreach/hooks.py`. Given the opening, the person's profile and your
+resume, the model writes the one line that proves the message was written to
+*them*. It must also return the fact that line rests on. No fact, no draft.
+
+### Send — approve, then one click
+`api/app/gmail.py`. OAuth2 with `gmail.send` scope only — the token cannot
+read your mail. The queue enforces draft → approved → sent, the daily cap is
+checked on every send, and a failed send marks the draft without consuming
+budget. Sending stamps `date_sent`, which is what puts the contact into the
+follow-up queue five days later.
 
 ## API
 
-### Jobs (Phase 1)
 | Method | Route | What it does |
 |---|---|---|
-| POST | `/pipeline/run` | Full daily run: ingest → score → digest |
-| POST | `/ingest` | Pull + dedup fresh jobs from all target boards |
-| POST | `/score` | Gemini-score all unscored jobs |
-| POST | `/digest` | Telegram briefing: top roles + outreach follow-ups due |
-| GET | `/jobs?status=&min_score=` | Browse the pipeline |
-| PATCH | `/jobs/{id}` | Move a job through the pipeline (`applied`, `replied`, ...) |
+| POST | `/pipeline/run?autopilot=` | the full daily run |
+| POST | `/ingest` · `/score` · `/digest` | individual stages |
+| GET | `/jobs` · PATCH `/jobs/{id}` | browse and move the pipeline |
+| GET | `/meta` | capability report — what's configured |
+| GET | `/sourcing/providers` | free-tier budgets remaining |
+| GET | `/sourcing/search` | find people at a company (**free**) |
+| POST | `/sourcing/import` | save a person as a contact (spends a credit) |
+| POST | `/autopilot/job/{id}` | source → hook → draft → queue, one opening |
+| POST | `/autopilot/daily` | same, across today's best openings |
+| GET | `/outreach/queue` | drafts waiting on you |
+| POST | `/outreach/approve/{id}` | mark fit to send |
+| POST | `/outreach/send/{id}?approve=` | send via Gmail |
+| GET | `/outreach/send-budget` | sends left today |
+| GET | `/outreach/followups-due` · `/outreach/stats` | discipline and reply rate |
+| GET | `/export/tracker.xlsx` | 4-tab styled workbook from the live DB |
+| GET | `/gmail/oauth/start` · `/callback` | one-time Gmail linking |
 
-### Outreach Engine
-| Method | Route | What it does |
-|---|---|---|
-| POST | `/companies/seed` | Load `profile/companies.json` (idempotent, never overwrites your edits) |
-| GET | `/companies?tier=&status=&priority=` | Browse target companies |
-| PATCH | `/companies/{id}` | Update status / priority / notes |
-| POST | `/contacts` | Add a human (requires a company; hook strongly encouraged) |
-| GET | `/contacts?status=&company_id=&persona=` | Browse contacts |
-| PATCH | `/contacts/{id}` | Update status etc. — `status=sent` auto-stamps `date_sent` |
-| POST | `/outreach/draft/{contact_id}?version=A\|B\|followup` | Gemini-draft an email (stored, returned, **never sent**) |
-| GET | `/outreach/drafts?contact_id=` | Browse drafts |
-| PATCH | `/outreach/drafts/{id}` | Save your manual edits (marks `edited`) |
-| GET | `/outreach/followups-due` | Sent ≥5 days ago, no reply, no follow-up yet |
-| GET | `/outreach/stats` | Sent / replies / reply-rate + the "rewrite your hook" alarm |
-| POST | `/outreach/weekly-review` | Compute stats + send the Monday Telegram summary |
-| GET | `/export/tracker.xlsx` | The full 4-tab styled workbook, fresh from the DB |
+Full interactive docs at `/docs`.
 
-## The outreach workflow (30 min/day)
-
-1. Read the Telegram digest — new roles + follow-ups due.
-2. Apply to strong fits.
-3. Pick 1–2 companies (`GET /companies?priority=high&status=not_started`); open their pre-built LinkedIn recruiter search.
-4. Add 2–3 contacts **with a specific hook** — one line about *them* (their team, their JD, their blog post). The drafter refuses hook-less contacts by design.
-5. Draft: `curl -X POST 'localhost:8000/outreach/draft/1'` — template A for recruiters/TA, B ("ask for advice, not a job") for eng managers, `?version=followup` after 5 quiet days.
-6. Review, personalize, send **from your own inbox** 9–11 AM recipient time. Mark it: `curl -X PATCH localhost:8000/contacts/1 -H 'content-type: application/json' -d '{"status":"sent"}'`.
-7. Reply came in? `{"status":"replied"}`. Follow-up went out? `{"follow_up_sent":true}`.
-8. `curl -o tracker.xlsx localhost:8000/export/tracker.xlsx` whenever you want the spreadsheet view (README tab inside has the full playbook + free email-finder stack).
-
-## Ethics & safety rails
-
-- **Drafts only, forever.** There is deliberately no email-sending integration and none should be added. Every message is reviewed and sent by a human, from a human inbox, at human volume (≤10/day).
-- **Zero scraping.** Only official public JSON APIs. LinkedIn/Naukri coverage comes via JSearch's licensed aggregation, not bots.
-- **Respect free tiers.** `/score` caps its batch; JSearch runs ≤1 page per query per day; email finders (Hunter 25/mo, Snov 50/mo, RocketReach 5/mo) are listed with their limits in the tracker's README tab.
-- **Never fabricate.** The drafter's prompt hard-bans inventing experience beyond `profile/profile.json`, and bans buzzwords while it's at it.
-
-## Testing
+## Deploy — all free tier
 
 ```bash
-cd api && python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest tests/ -q
+cp deploy/env.deploy.example deploy/env.deploy   # fill it in
+./deploy/deploy.sh                               # Cloud Run + Cloud Scheduler
+cd web && npx vercel --prod                      # dashboard
 ```
 
-Covers: dedup, drafter structure + placeholder resolution (Gemini mocked), hook enforcement, follow-up date logic, the 30-sends-no-replies alarm, xlsx structure/formula scan (plus a LibreOffice recalc test that auto-skips if `soffice` is absent), and the new ingest parsers (httpx MockTransport).
+Use a **personal** Google account for the GCP project and the Gmail OAuth.
 
-## Migrations (there aren't any)
+| Service | Free tier | Usage here |
+|---|---|---|
+| Cloud Run | 2M req, 180k vCPU-s/mo | scales to zero; a daily run is nothing |
+| Cloud Scheduler | 3 jobs | uses exactly 2 |
+| Supabase | 500 MB Postgres | pauses after 7 idle days — the daily cron prevents that |
+| Vercel | Hobby | personal, non-commercial |
+| Gemini / Telegram / Gmail | free | within the caps above |
 
-Tables are created with `Base.metadata.create_all` on startup — new **tables** appear automatically. If a future change alters **columns** of an existing table, either `ALTER TABLE` by hand or (locally) delete `data/jobpilot.db` and re-run + re-seed. Alembic is overkill at this size.
+A billing account must be attached to the GCP project even for the free tier.
+Set a $1 budget alert if that makes you nervous.
+
+## Schema changes
+
+Still no Alembic, but `ensure_columns()` now runs on startup: it diffs each
+mapped table against the live schema and issues `ADD COLUMN` for anything
+missing, on both SQLite and Postgres. It only ever adds nullable columns, so
+it cannot destroy data. Type changes and drops still need hands.
+
+## Tests
+
+```bash
+cd api && .venv/bin/python -m pytest tests/ -q     # 71 passed, 1 skipped
+cd web && npm run build                            # type-checks the dashboard
+```
+
+Covers dedup, the ingest parsers (`httpx.MockTransport`), drafter structure
+and hook enforcement, follow-up date logic, the reply-rate alarm, xlsx
+structure and formulas, the sourcing adapters and budget ledger, the full
+autopilot chain with providers and LLM stubbed, bearer auth, Gmail message
+construction, and the approve→send gate including the daily cap. The skip is
+a LibreOffice recalc test that runs only if `soffice` is installed.
 
 ## Roadmap
 
-- [ ] Telegram `/apply` + `/sent` commands via webhook; Streamlit pipeline dashboard
-- [ ] **Phase 4:** deploy — API on Cloud Run (free tier), n8n on a GCP e2-micro always-free VM, DB on Supabase; weekly analytics
-- [ ] Model cascade: cheap model triages, stronger model deep-scores finalists
-- [ ] Contact-finding assist: rank a company's public team pages for likely hiring managers
-
-## Why this exists
-
-I was spending 60–90 minutes a day manually checking job boards and judging fit. Now a pipeline does it before I wake up — and the part of job hunting that actually moves the needle (warm, specific outreach to real humans) has a system behind it instead of a guilt-ridden spreadsheet. Building the tool that runs your own life is the best kind of dogfooding.
+- [ ] Telegram inline buttons to approve a draft from your phone
+- [ ] Move `/score` onto Cloud Tasks so it stops blocking a request
+- [ ] A labelled eval set for scoring, so prompt changes can be measured
+- [ ] Reply detection via Gmail watch → auto-advance contact status

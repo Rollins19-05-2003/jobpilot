@@ -5,6 +5,15 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent  # repo root
 
+
+def _flag(name: str, default: str = "") -> bool:
+    return os.getenv(name, default).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _csv(name: str, default: str = "") -> list[str]:
+    return [p.strip() for p in os.getenv(name, default).split(",") if p.strip()]
+
+
 # --- LLM (Gemini free tier) ---
 # Model cascade: the lite model bulk-scores ~30 JDs/day (high free-tier RPD);
 # the stronger flash model only writes outreach drafts (a handful/day —
@@ -25,8 +34,20 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 # Aggregates Google-for-Jobs (LinkedIn/Naukri/Indeed postings) legally.
 RAPIDAPI_KEY = os.getenv("RAPIDAPI_KEY", "")
 
-# --- Database: SQLite locally, swap DATABASE_URL for Supabase Postgres later ---
-DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{BASE_DIR / 'jobpilot.db'}")
+# --- Database: SQLite locally, Supabase Postgres in production ---
+def _normalise_db_url(url: str) -> str:
+    """Supabase (and Heroku, and half the internet) hand out `postgres://`
+    URLs. SQLAlchemy doesn't register that scheme, and plain `postgresql://`
+    resolves to psycopg2, which we don't ship. Point both at psycopg 3."""
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url[len(prefix):]
+    return url
+
+
+DATABASE_URL = _normalise_db_url(
+    os.getenv("DATABASE_URL", f"sqlite:///{BASE_DIR / 'jobpilot.db'}")
+)
 
 # --- Scoring thresholds ---
 STRONG_FIT = int(os.getenv("STRONG_FIT_THRESHOLD", "75"))
@@ -45,6 +66,66 @@ COMPANIES_FILE = BASE_DIR / "profile" / "companies.json"
 
 # --- Outreach ---
 FOLLOW_UP_AFTER_DAYS = int(os.getenv("FOLLOW_UP_AFTER_DAYS", "5"))
+
+# =====================================================================
+# Platform settings — added when JobPilot moved off localhost
+# =====================================================================
+
+# --- API auth -------------------------------------------------------
+# Single-user tool: one long random bearer token beats a whole auth stack.
+# The Next.js dashboard holds it server-side and never ships it to a browser.
+# Empty token = auth disabled, which is only safe on localhost. Deployments
+# MUST set it; main.py refuses to start unprotected when REQUIRE_AUTH is on.
+API_TOKEN = os.getenv("API_TOKEN", "")
+REQUIRE_AUTH = _flag("REQUIRE_AUTH", "false")
+
+# Browsers only talk to the API directly in local dev; in production the
+# Next.js server proxies every call, so this list stays short.
+ALLOWED_ORIGINS = _csv("ALLOWED_ORIGINS", "http://localhost:3000")
+
+# --- Sourcing providers (all free tiers) -----------------------------
+# Apollo:  people-search costs 0 credits, enrichment costs credits.
+#          Free plan = 75 credits/month, 600 req/day. This is the email source.
+# PDL:     100 person enrichments/month free, no credit card. Rich profile
+#          data for personalisation, but contact fields are booleans on free.
+# Hunter:  25 email lookups/month free — pattern fallback when Apollo is dry.
+#
+# NOTE: Proxycurl is deliberately absent. LinkedIn sued them and they shut
+# down in 2025. Direct LinkedIn scraping is out of scope for the same reason:
+# the account at risk would be the one the job search depends on.
+APOLLO_API_KEY = os.getenv("APOLLO_API_KEY", "")
+PDL_API_KEY = os.getenv("PDL_API_KEY", "")
+HUNTER_API_KEY = os.getenv("HUNTER_API_KEY", "")
+
+# Monthly unit budgets, enforced locally in provider_usage so a runaway loop
+# can't silently burn a free tier. Set to 0 to disable a provider entirely.
+APOLLO_MONTHLY_CREDITS = int(os.getenv("APOLLO_MONTHLY_CREDITS", "75"))
+PDL_MONTHLY_LOOKUPS = int(os.getenv("PDL_MONTHLY_LOOKUPS", "100"))
+HUNTER_MONTHLY_LOOKUPS = int(os.getenv("HUNTER_MONTHLY_LOOKUPS", "25"))
+
+# Titles we look for when sourcing humans at a target company, by persona.
+SOURCING_TITLES = {
+    "recruiter": ["recruiter", "technical recruiter", "talent acquisition"],
+    "ta": ["talent acquisition", "head of talent", "talent partner"],
+    "eng_manager": ["engineering manager", "director of engineering",
+                    "head of engineering", "vp engineering"],
+}
+SOURCING_MAX_PER_COMPANY = int(os.getenv("SOURCING_MAX_PER_COMPANY", "3"))
+
+# --- Gmail send (approve-then-send) ----------------------------------
+# OAuth2 against a personal Google account. JobPilot never sends without an
+# explicit approve call, and never more than MAX_SENDS_PER_DAY in a day.
+GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
+GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
+GOOGLE_REFRESH_TOKEN = os.getenv("GOOGLE_REFRESH_TOKEN", "")
+GMAIL_SENDER = os.getenv("GMAIL_SENDER", "")
+GMAIL_SENDER_NAME = os.getenv("GMAIL_SENDER_NAME", "")
+GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GMAIL_SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
+
+# The deliverability rail. Cold email at volume gets a domain blacklisted;
+# ten a day from a real inbox does not. Enforced server-side, not in the UI.
+MAX_SENDS_PER_DAY = int(os.getenv("MAX_SENDS_PER_DAY", "10"))
 
 
 def load_profile() -> dict:
