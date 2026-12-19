@@ -1,10 +1,10 @@
 """Gemini outreach drafter (free tier). Personalized cold-outreach emails from
-my profile + the contact's hook + company context. Plain httpx REST, same
-pattern as scoring/engine.py.
+my profile + the contact's hook + company context, via app.llm.
 
-DRAFTS ONLY — JobPilot never sends email and deliberately has no sending
-integration. Drafts are reviewed and sent manually (mail-merge), which keeps
-volume human, deliverability safe, and every message accountable.
+NOTHING HERE SENDS. This module produces text; app/gmail.py is the only code
+that can put a message on the wire, and it refuses any draft a human has not
+explicitly approved. Volume stays human (10/day, capped server-side), which
+is what keeps deliverability alive and every message accountable.
 
 Template A (recruiters / TA): short and credential-forward with a soft ask.
 Template B (eng managers): "ask for advice, not a job". B consistently
@@ -20,9 +20,7 @@ never guilt-trips.
 import json
 import logging
 
-import httpx
-
-from .. import config
+from .. import config, llm
 
 log = logging.getLogger("jobpilot.drafter")
 
@@ -83,22 +81,52 @@ time, no stress" is fine). NO guilt-tripping, no "just bumping this up", no \
 "did you get my email".
 """
 
-TEMPLATES = {"A": TEMPLATE_A, "B": TEMPLATE_B, "followup": TEMPLATE_FOLLOWUP}
+TEMPLATE_OPENING = """\
+Write a cold email about a SPECIFIC OPEN ROLE at the company.
+
+This is the highest-intent template: the candidate has read the actual job
+description and is writing to the person most likely to own or fill it.
+
+Structure:
+- Subject: the role name plus one credibility token, under 8 words. No clickbait.
+- Body: UNDER 130 words. Open on the HOOK. Then one or two lines connecting \
+the candidate's concrete experience to a REQUIREMENT NAMED IN THE OPENING — \
+quote or paraphrase the requirement so it is obvious the JD was actually read. \
+At most ONE metric from the profile, the single most relevant one. If the \
+profile has a genuine gap against the role, do NOT hide it and do NOT \
+apologise for it — simply do not raise it. Close by asking whether they are \
+the right person to speak to about the role, or who is. Sign off with first \
+name only.
+"""
+
+TEMPLATES = {"A": TEMPLATE_A, "B": TEMPLATE_B,
+             "followup": TEMPLATE_FOLLOWUP, "opening": TEMPLATE_OPENING}
 
 
 def build_prompt(profile: dict, contact: dict, company: dict,
-                 version: str, original: dict | None = None) -> str:
+                 version: str, original: dict | None = None,
+                 job: dict | None = None) -> str:
+    contact_block = [
+        "CONTACT:",
+        f"First name: {contact.get('first_name', '')}",
+        f"Role: {contact.get('role_title', '')}",
+        f"Persona: {contact.get('persona', '')}",
+        f"HOOK (the specific reason to write to them): {contact.get('hook', '')}",
+    ]
+    # Sourced contacts carry a real profile; manual ones don't. Only include
+    # it when there is something there, so the prompt stays tight.
+    if contact.get("headline"):
+        contact_block.append(f"Headline: {contact['headline']}")
+    if contact.get("profile"):
+        contact_block.append(
+            "Their background (use for specificity; never invent beyond it):\n"
+            f"{json.dumps(contact['profile'], indent=1, default=str)}"
+        )
     parts = [
         TEMPLATES[version],
         RUBRIC,
         f"CANDIDATE PROFILE:\n{json.dumps(profile, indent=1)}",
-        (
-            "CONTACT:\n"
-            f"First name: {contact.get('first_name', '')}\n"
-            f"Role: {contact.get('role_title', '')}\n"
-            f"Persona: {contact.get('persona', '')}\n"
-            f"HOOK (the specific reason to write to them): {contact.get('hook', '')}"
-        ),
+        "\n".join(contact_block),
         (
             "COMPANY:\n"
             f"Name: {company.get('name', '')}\n"
@@ -106,6 +134,15 @@ def build_prompt(profile: dict, contact: dict, company: dict,
             f"Why the candidate targets them: {company.get('why_target', '')}"
         ),
     ]
+    if job:
+        parts.append(
+            "THE OPENING:\n"
+            f"Title: {job.get('title', '')}\n"
+            f"Location: {job.get('location', '')}\n"
+            f"Why the candidate fits (precomputed): {job.get('verdict', '')}\n"
+            f"Matched skills: {', '.join(job.get('matched_skills') or [])}\n"
+            f"Job description:\n{(job.get('jd_text') or '')[:3000]}"
+        )
     if original:
         parts.append(
             "ORIGINAL EMAIL:\n"
@@ -128,7 +165,8 @@ def _resolve_leftover_placeholders(text: str, contact: dict, company: dict) -> s
 
 
 def draft(profile: dict, contact: dict, company: dict,
-          version: str, original: dict | None = None) -> dict | None:
+          version: str, original: dict | None = None,
+          job: dict | None = None) -> dict | None:
     """Returns {"subject": ..., "body": ...} or None on failure."""
     if version not in TEMPLATES:
         raise ValueError(f"version must be one of {sorted(TEMPLATES)}")
@@ -136,18 +174,13 @@ def draft(profile: dict, contact: dict, company: dict,
         log.error("GEMINI_API_KEY not set — cannot draft")
         return None
     # Drafts get the stronger model — there are few of them and tone matters.
-    url = config.GEMINI_URL.format(model=config.DRAFT_MODEL, key=config.GEMINI_API_KEY)
-    body = {
-        "contents": [{"parts": [{"text": build_prompt(profile, contact, company, version, original)}]}],
-        "generationConfig": {
-            "temperature": 0.7,  # emails need voice; scoring runs at 0.2
-            "responseMimeType": "application/json",
-        },
-    }
+    prompt = build_prompt(profile, contact, company, version, original, job)
     try:
-        r = httpx.post(url, json=body, timeout=60)
-        r.raise_for_status()
-        text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+        # 0.7: emails need voice. Scoring runs at 0.2, hooks at 0.4.
+        text = llm.extract_text(llm.generate(
+            config.DRAFT_MODEL, prompt, temperature=0.7))
+        if text is None:
+            return None
         data = json.loads(text)
         subject = str(data.get("subject", "")).strip()
         email_body = str(data.get("body", "")).strip()
