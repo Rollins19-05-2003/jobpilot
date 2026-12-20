@@ -29,6 +29,50 @@ set -a; source "$ENV_FILE"; set +a
 REGION="${REGION:-asia-south1}"
 SERVICE="${SERVICE:-jobpilot-api}"
 
+# --- keep this off the work account -------------------------------------
+# This machine is signed in to a work Google account and two work service
+# accounts. Deploying a personal side project onto an employer's billing is
+# the kind of mistake that is embarrassing at best, so it is refused rather
+# than warned about. Set BLOCKED_ACCOUNT_DOMAINS in env.deploy to adjust.
+#
+# gcloud has no per-directory config the way git does, but named
+# configurations are the equivalent: GCLOUD_CONFIG makes every command below
+# run under an isolated profile, leaving the machine's active account alone.
+BLOCKED_ACCOUNT_DOMAINS="${BLOCKED_ACCOUNT_DOMAINS:-quantacus.ai}"
+if [[ -n "${GCLOUD_CONFIG:-}" ]]; then
+  export CLOUDSDK_ACTIVE_CONFIG_NAME="$GCLOUD_CONFIG"
+  gcloud config configurations describe "$GCLOUD_CONFIG" >/dev/null 2>&1 || {
+    echo "gcloud configuration '${GCLOUD_CONFIG}' does not exist. Create it with:"
+    echo "  CLOUDSDK_ACTIVE_CONFIG_NAME=${GCLOUD_CONFIG} gcloud config configurations create ${GCLOUD_CONFIG}"
+    echo "  CLOUDSDK_ACTIVE_CONFIG_NAME=${GCLOUD_CONFIG} gcloud auth login"
+    exit 1
+  }
+fi
+
+ACTIVE_ACCOUNT="$(gcloud config get-value account 2>/dev/null)"
+for domain in ${BLOCKED_ACCOUNT_DOMAINS//,/ }; do
+  if [[ "$ACTIVE_ACCOUNT" == *"@${domain}" ]]; then
+    cat <<EOF
+REFUSING TO DEPLOY.
+
+The active gcloud account is:   ${ACTIVE_ACCOUNT}
+which belongs to a blocked domain (${domain}).
+
+JobPilot is a personal project and must not be deployed onto work billing.
+Use an isolated gcloud configuration so your machine's active account is
+never changed:
+
+  export GCLOUD_CONFIG=jobpilot
+  CLOUDSDK_ACTIVE_CONFIG_NAME=jobpilot gcloud config configurations create jobpilot
+  CLOUDSDK_ACTIVE_CONFIG_NAME=jobpilot gcloud auth login      # personal account
+  ./deploy/deploy.sh
+
+EOF
+    exit 1
+  fi
+done
+echo "==> deploying as ${ACTIVE_ACCOUNT}"
+
 echo "==> project ${GCP_PROJECT}, region ${REGION}, service ${SERVICE}"
 gcloud config set project "$GCP_PROJECT" >/dev/null
 
