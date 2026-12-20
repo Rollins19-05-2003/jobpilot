@@ -46,17 +46,35 @@ def build_outreach_section(followups: list[dict], replies_pending: int) -> str:
     return "\n".join(lines) + "\n"
 
 
-def build_digest(jobs: list[dict], new_count: int, outreach_section: str = "") -> str:
-    strong = [j for j in jobs if (j.get("fit_score") or 0) >= config.STRONG_FIT]
+def build_digest(jobs: list[dict], new_count: int, strong_total: int,
+                 is_new: bool = True, outreach_section: str = "") -> str:
+    """The morning message.
+
+    `new_count` is how many roles arrived in the last window, and nothing
+    else. It used to be handed the count of every job on file, which read as
+    "found 171 new matching roles" on a morning that found none — a number
+    that is both false and unchanging, which is how a daily alert becomes
+    something you swipe away without reading.
+
+    `strong_total` counts every strong fit open, not just those in the eight
+    shown, for the same reason: a figure capped by the length of the list
+    below it tells you about the list, not about your search.
+    """
+    noun = "role" if new_count == 1 else "roles"
+    lede = f"<b>{new_count}</b> new {noun} overnight" if new_count else "Nothing new overnight"
     header = (
         f"☀️ <b>JobPilot Daily</b>\n"
-        f"Scanned targets, found <b>{new_count}</b> new matching roles, "
-        f"<b>{len(strong)}</b> strong fits (≥{config.STRONG_FIT}%).\n\n"
+        f"{lede} · <b>{strong_total}</b> strong "
+        f"{'fit' if strong_total == 1 else 'fits'} open (≥{config.STRONG_FIT}%).\n\n"
     )
     if not jobs:
         body = "Nothing worth your time today. Go build something instead 💪"
     else:
-        body = "\n".join(_fmt_job(i + 1, j) for i, j in enumerate(jobs[:8]))
+        # Most mornings bring nothing new, and falling back to the best open
+        # roles keeps the message useful. It has to say so, though: an
+        # unlabelled fallback is indistinguishable from a fresh find.
+        label = "" if is_new else "<i>Best of what is still open:</i>\n\n"
+        body = label + "\n".join(_fmt_job(i + 1, j) for i, j in enumerate(jobs[:8]))
     # send() hard-truncates at 4000 chars; jobs cap at 8 and follow-ups at 10,
     # which keeps a full digest comfortably inside Telegram's 4096 limit.
     return header + body + outreach_section

@@ -288,3 +288,96 @@ def test_no_api_key_short_circuits(monkeypatch):
     monkeypatch.setattr("app.llm.httpx.post",
                         lambda *a, **k: pytest.fail("must not call without a key"))
     assert llm.generate("m", "p", temperature=0.2) is None
+
+
+# ------------------------------------------------------------- the digest
+
+def _job(score: int, title: str = "Backend Engineer") -> dict:
+    return {"title": title, "company": "Acme", "fit_score": score,
+            "verdict": "good", "matched_skills": ["Python"], "gaps": [],
+            "url": "https://x.test/1"}
+
+
+def test_header_counts_only_what_arrived_in_the_window():
+    """It used to be handed the count of every job on file, so a morning that
+    found nothing still announced '171 new matching roles'."""
+    from app import telegram
+    text = telegram.build_digest([_job(90)], new_count=0, strong_total=19)
+    assert "Nothing new overnight" in text
+    assert "171" not in text and "1 new" not in text
+
+
+def test_strong_count_is_the_whole_search_not_the_visible_list():
+    """Counting strong fits inside the eight shown caps the figure at eight
+    and describes the list rather than the search."""
+    from app import telegram
+    text = telegram.build_digest([_job(90)], new_count=1, strong_total=19)
+    assert "<b>19</b> strong" in text
+    assert "<b>1</b> strong" not in text
+
+
+def test_singular_and_plural_read_correctly():
+    from app import telegram
+    one = telegram.build_digest([_job(90)], new_count=1, strong_total=1)
+    many = telegram.build_digest([_job(90)], new_count=4, strong_total=19)
+    assert "<b>1</b> new role " in one and "strong fit open" in one
+    assert "<b>4</b> new roles " in many and "strong fits open" in many
+
+
+def test_fallback_list_says_it_is_a_fallback():
+    """An unlabelled fallback is indistinguishable from a fresh find, which
+    is the whole failure this guards against."""
+    from app import telegram
+    stale = telegram.build_digest([_job(90)], 0, 19, is_new=False)
+    fresh = telegram.build_digest([_job(90)], 1, 19, is_new=True)
+    assert "still open" in stale
+    assert "still open" not in fresh
+
+
+def test_digest_reports_new_jobs_not_the_whole_table(client, monkeypatch):
+    """End to end against the DB: an old job must not be counted as new."""
+    from datetime import datetime, timedelta, timezone
+
+    from app import main as main_mod
+    from app.db import Job, SessionLocal
+
+    sent = {}
+    monkeypatch.setattr("app.telegram.send", lambda t: sent.setdefault("text", t) or True)
+
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as s:
+        s.add(Job(dedup_hash="old-row", source="x", company="Old", title="Old Role",
+                  url="https://x.test/old", fit_score=80, status="found",
+                  created_at=now - timedelta(days=9)))
+        s.add(Job(dedup_hash="new-row", source="x", company="New", title="New Role",
+                  url="https://x.test/new", fit_score=90, status="found",
+                  created_at=now - timedelta(hours=2)))
+        s.commit()
+
+    out = main_mod.digest()
+    assert out["new"] == 1, "the nine-day-old row must not count as new"
+    assert out["strong_open"] == 2, "both are strong fits and both are still open"
+    assert "<b>1</b> new role " in sent["text"]
+    assert "New Role" in sent["text"]
+
+
+def test_a_quiet_morning_still_points_somewhere(client, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from app import main as main_mod
+    from app.db import Job, SessionLocal
+
+    sent = {}
+    monkeypatch.setattr("app.telegram.send", lambda t: sent.setdefault("text", t) or True)
+    with SessionLocal() as s:
+        s.add(Job(dedup_hash="quiet-row", source="x", company="Old", title="Still Open",
+                  url="https://x.test/o", fit_score=88, status="found",
+                  created_at=datetime.now(timezone.utc) - timedelta(days=5)))
+        s.commit()
+
+    out = main_mod.digest()
+    assert out["new"] == 0
+    assert out["jobs_in_digest"] == 1, "a quiet morning should not send an empty message"
+    assert "Nothing new overnight" in sent["text"]
+    assert "still open" in sent["text"]
+    assert "Still Open" in sent["text"]
