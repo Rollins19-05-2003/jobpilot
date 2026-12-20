@@ -68,6 +68,10 @@ class Job(Base):
     pitch_line = Column(Text, nullable=True)
 
     status = Column(String(32), default="found", index=True)
+    # posted_at is the employer's publication date; created_at is when we
+    # first saw it. They diverge badly on the first crawl of an old board,
+    # which is exactly when "recent" matters most.
+    posted_at = Column(DateTime, nullable=True, index=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     scored_at = Column(DateTime, nullable=True)
 
@@ -85,6 +89,7 @@ class Job(Base):
             "gaps": self.gaps,
             "pitch_line": self.pitch_line,
             "status": self.status,
+            "posted_at": self.posted_at.isoformat() if self.posted_at else None,
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
 
@@ -314,14 +319,21 @@ def make_hash(company: str, title: str, location: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def upsert_job(session, *, source, company, title, location, url, jd_text) -> "Job | None":
-    """Insert a job if unseen. Returns the new Job, or None if duplicate."""
+def upsert_job(session, *, source, company, title, location, url, jd_text,
+               posted_at=None) -> "Job | None":
+    """Insert a job if unseen. Returns the new Job, or None if duplicate.
+
+    posted_at stays out of the dedup hash deliberately: the same role listed
+    on two boards carries two different publication dates, and hashing them
+    would make every cross-posting look unique.
+    """
     h = make_hash(company, title, location)
     if session.query(Job).filter_by(dedup_hash=h).first():
         return None
     job = Job(
         dedup_hash=h, source=source, company=company, title=title,
         location=location, url=url, jd_text=jd_text[:20000],
+        posted_at=posted_at,
     )
     session.add(job)
     session.flush()  # make it visible to dedup checks within the same batch

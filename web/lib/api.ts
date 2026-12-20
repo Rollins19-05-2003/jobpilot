@@ -16,6 +16,11 @@ export type Job = {
   gaps: string[] | null;
   pitch_line: string | null;
   status: string;
+  /** When the employer published the role. Null on rows ingested before
+   *  posting dates were captured, and on boards that don't expose one. */
+  posted_at: string | null;
+  /** When we first saw it — only a fallback; on the first crawl of an old
+   *  board this says "today" about a six-month-old listing. */
   created_at: string | null;
 };
 
@@ -147,6 +152,22 @@ export function scoreClass(score: number | null): string {
   if (score >= 75) return "s-high";
   if (score >= 50) return "s-mid";
   return "s-low";
+}
+
+/** Age of the posting itself, preferring the employer's date over our
+ *  crawl time. Returns the label plus whether it counts as fresh, so the
+ *  UI can mark a week-old role differently from a month-old one. */
+export function postedAge(job: { posted_at: string | null; created_at: string | null }):
+  { label: string; fresh: boolean; known: boolean } {
+  const iso = job.posted_at ?? job.created_at;
+  if (!iso) return { label: "—", fresh: false, known: false };
+  const then = new Date(iso.endsWith("Z") || iso.includes("+") ? iso : `${iso}Z`).getTime();
+  const days = Math.floor((Date.now() - then) / 86400000);
+  const known = job.posted_at !== null;
+  const label = !Number.isFinite(days)
+    ? "—"
+    : days <= 0 ? "today" : days === 1 ? "yesterday" : `${days}d old`;
+  return { label: known ? label : `seen ${label}`, fresh: days <= 7, known };
 }
 
 export function timeAgo(iso: string | null): string {

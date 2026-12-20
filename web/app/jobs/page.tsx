@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { api, Job, Meta, scoreClass, timeAgo } from "@/lib/api";
+import { api, Job, Meta, postedAge, scoreClass } from "@/lib/api";
 
 const STATUSES = ["found", "shortlisted", "applied", "replied", "interview", "offer", "rejected", "skipped"];
 
@@ -121,7 +121,11 @@ export default function Jobs() {
                 </h3>
                 <div style={{ fontSize: 13, color: "var(--muted)" }}>
                   {j.company} · {j.location} · <span className="mono">{j.source}</span> ·{" "}
-                  {timeAgo(j.created_at)}
+                  <span title={j.posted_at ? "employer's posting date" : "date we first saw it"}
+                        style={{ color: postedAge(j).fresh ? "var(--good)" : undefined,
+                                 fontWeight: postedAge(j).fresh ? 600 : undefined }}>
+                    {postedAge(j).label}
+                  </span>
                 </div>
               </div>
               <div className="row">

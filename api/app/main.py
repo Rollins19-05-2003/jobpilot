@@ -122,7 +122,8 @@ def score(limit: int = 30) -> dict:
     with SessionLocal() as s:
         pending = (
             s.query(Job).filter(Job.fit_score.is_(None), Job.status == "found")
-            .order_by(Job.created_at.desc()).limit(limit).all()
+            .order_by(Job.posted_at.desc().nullslast(), Job.created_at.desc())
+            .limit(limit).all()
         )
         for i, job in enumerate(pending):
             if i:

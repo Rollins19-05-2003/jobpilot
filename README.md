@@ -27,9 +27,10 @@ Next.js dashboard ◄──── you review the queue ────┘
 | **LLM** | Gemini free tier, two models by task |
 | **Data** | SQLite locally → Supabase Postgres in production |
 | **Sourcing** | Apollo + People Data Labs, free tiers, budget-tracked |
+| **Boards** | 31 ATS boards, each probed live before being added |
 | **Send** | Gmail API, `gmail.send` scope only, human-approved, capped |
 | **Schedule** | Cloud Scheduler (2 of 3 free jobs) · n8n still works locally |
-| **Tests** | 71 passing |
+| **Tests** | 123 passing |
 
 ## What it will not do
 
@@ -43,10 +44,14 @@ These are deliberate and enforced in code, not just documented.
   the concrete fact its line rests on; if it can't, the draft is skipped
   rather than written vaguely. A hallucinated hook is a message that
   confidently tells a stranger something untrue about themselves.
-- **It does not scrape LinkedIn.** LinkedIn sued Proxycurl — the largest
-  commercial LinkedIn data API — and it shut down in 2025. Scraping with your
-  own account risks the account your job search depends on. Licensed
-  providers return the same fields for free at this volume.
+- **It does not scrape LinkedIn or Naukri.** Neither has a public jobs API,
+  and LinkedIn sued Proxycurl — the largest commercial LinkedIn data API —
+  which shut down in 2025. Scraping with your own account risks the account
+  your job search depends on. Both are reached through official aggregators
+  instead: JSearch for LinkedIn/Indeed, Adzuna for Naukri and the Indian
+  boards. There is no connection-request or auto-DM feature and there will
+  not be one — that is browser automation against a ToS, and a ban would cost
+  more than the tool is worth.
 - **No tracking pixels.** First-touch emails are plain text, no HTML, no links.
 
 ## Quick start (local)
@@ -82,7 +87,8 @@ Companies page, and **Fetch new jobs** on Today.
 | `APOLLO_API_KEY` | app.apollo.io → Settings → Integrations | 75 credits/mo | autopilot can't find people |
 | `PDL_API_KEY` | dashboard.peopledatalabs.com | 100 lookups/mo, no card | thinner personalization |
 | `GOOGLE_*` | Cloud Console → Gmail API | free | drafts queue but can't send |
-| `RAPIDAPI_KEY` | rapidapi.com → JSearch | ~200 req/mo | no LinkedIn/Naukri job coverage |
+| `RAPIDAPI_KEY` | rapidapi.com → JSearch | ~200 req/mo | no LinkedIn/Indeed coverage |
+| `ADZUNA_APP_ID` + `_KEY` | [developer.adzuna.com](https://developer.adzuna.com) | ~250/day | no Naukri or Indian-board coverage |
 
 ## The dashboard
 
@@ -100,13 +106,41 @@ route handler that attaches it server-side.
 
 ## How the pieces work
 
-### Ingest — six shapes into one
+### Ingest — seven shapes into one
 `api/app/ingest/sources.py`. Greenhouse, Lever, Ashby, SmartRecruiters,
-Workable and JSearch each return different JSON; one adapter per source maps
-them to `{source, company, title, location, url, jd_text}`. Each fetcher is
-individually wrapped, so a board that 404s logs a warning and the run
-continues. SmartRecruiters filters on title *before* fetching descriptions,
-because its list endpoint doesn't include them.
+Workable, JSearch and Adzuna each return different JSON; one adapter per
+source maps them to `{source, company, title, location, url, jd_text,
+posted_at}`. Each fetcher is individually wrapped, so a board that 404s logs
+a warning and the run continues. SmartRecruiters filters on title *before*
+fetching descriptions (its list endpoint omits them) and pages past the
+100-row cap, which was silently truncating Swiggy and Freshworks.
+
+### Relevance — why "remote" was the bug
+The naive filter matched the substring `remote`, which at a US company means
+*remote within the US*. Measured against live boards it returned 454 jobs of
+which only 222 could actually hire from India. A blocklist of foreign region
+names leaked badly — `Remote US`, `Remote - Estonia` and `Remote, AMER` all
+slid past a 48-entry one. So the test is inverted: strip the word `remote`
+and the posting passes only if nothing meaningful remains, or what remains is
+an explicitly global token. Seniority is filtered here too rather than left
+to the scorer, because a Staff role wants 8-12 years and would burn free-tier
+quota to be rejected every single day.
+
+### Recency — the employer's date, not ours
+`posted_at` is the publication date the board reports (`first_published` on
+Greenhouse, `createdAt` epoch-millis on Lever, `publishedAt` on Ashby).
+Without it "recent" would mean "recently crawled", and a six-month-old
+listing would look brand new on its first crawl. Anything older than
+`MAX_JOB_AGE_DAYS` is dropped at ingest, and the scoring budget goes to the
+freshest rows first. A date that fails to parse counts as unknown, not stale.
+
+### Picking the boards
+`profile/targets.json` is not a wishlist — every slug in it responded live.
+210 global and 645 India-company/ATS combinations were probed; boards that
+passed the title filter in volume but returned zero India-located roles were
+dropped, since each costs a multi-megabyte round trip on every run. That
+sweep is also what turned up SmartRecruiters as the ATS Indian companies
+actually concentrate on, and Paytm on Lever as the largest India board.
 
 ### Dedup — content hash, not URL
 `sha256("company|title|location".lower())` on a unique index. URL and
@@ -194,7 +228,7 @@ it cannot destroy data. Type changes and drops still need hands.
 ## Tests
 
 ```bash
-cd api && .venv/bin/python -m pytest tests/ -q     # 71 passed, 1 skipped
+cd api && .venv/bin/python -m pytest tests/ -q     # 123 passed, 1 skipped
 cd web && npm run build                            # type-checks the dashboard
 ```
 

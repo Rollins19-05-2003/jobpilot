@@ -34,6 +34,15 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 # Aggregates Google-for-Jobs (LinkedIn/Naukri/Indeed postings) legally.
 RAPIDAPI_KEY = os.getenv("RAPIDAPI_KEY", "")
 
+# Adzuna's India index — the practical route to Naukri listings, which have
+# no public API. Free tier, two values, both from developer.adzuna.com.
+ADZUNA_APP_ID = os.getenv("ADZUNA_APP_ID", "")
+ADZUNA_APP_KEY = os.getenv("ADZUNA_APP_KEY", "")
+
+# A job older than this is dropped at ingest. Boards keep stale roles listed
+# for months; without this, "today's openings" silently includes July's.
+MAX_JOB_AGE_DAYS = int(os.getenv("MAX_JOB_AGE_DAYS", "30"))
+
 # --- Database: SQLite locally, Supabase Postgres in production ---
 def _normalise_db_url(url: str) -> str:
     """Supabase (and Heroku, and half the internet) hand out `postgres://`
