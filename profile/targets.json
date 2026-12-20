@@ -143,5 +143,10 @@
     " chief "
   ],
   "_comment_pruned": "Dropped 2026-12-20 after a per-board funnel audit: openai, cloudflare, datadog, elastic, agoda, gitlab, notion, perplexity, grafanalabs, twilio, bluestone, pinecone, navi, porter. Each passed the title filter in volume but returned zero India-located roles. India-native boards are kept even at zero today \u2014 they post in cycles.",
-  "_comment_adzuna": "DISABLED deliberately \u2014 not a bug. Adzuna's signup needs no card, but the resulting plan is 'Pending Activation: 25 test calls' and real access requires adding a card and choosing a paid plan. At 3 queries/run the allowance dies in 8 days and then every run logs auth errors forever. The 25 test calls were spent once on 2026-12-20 and harvested 96 India jobs, which are in the DB. To re-enable for another one-off harvest, put the queries back: ['backend engineer python', 'software engineer backend', 'python developer']. The adapter works and is tested; only the plan is the problem. JSearch covers the same Naukri/LinkedIn ground on a genuinely free 200 req/month tier."
+  "_comment_adzuna": "Adzuna is the single BEST source measured (17 of 18 strong matches, best fit 95) and also the most limited: the plan is 'Pending Activation: 25 test calls' TOTAL, and real access needs a card. So adzuna_queries is empty \u2014 it must never run on the daily cron, which would exhaust the allowance in 8 days and then log auth errors forever. adzuna_queries_manual holds the queries for deliberate one-off runs: POST /ingest?adzuna=true. 3 of 25 spent on 2026-12-20 (harvested 96 jobs); roughly 22 remain, i.e. about 7 more manual refreshes.",
+  "adzuna_queries_manual": [
+    "backend engineer python",
+    "software engineer backend",
+    "python developer"
+  ]
 }

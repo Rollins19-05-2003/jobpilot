@@ -248,3 +248,25 @@ def test_credentials_are_redacted_from_error_logs():
     assert "34c4fae0" not in msg
     assert "<redacted>" in msg
     assert "401 Unauthorized" in msg, "the useful part must survive"
+
+
+# ------------------------------------- Adzuna: on-demand, never scheduled
+
+def test_adzuna_does_not_run_on_a_default_ingest(client, monkeypatch):
+    """Adzuna grants 25 calls in TOTAL. On a daily cron that is gone inside a
+    week, after which every run logs auth failures. It must stay off unless
+    asked for explicitly."""
+    seen = {}
+    monkeypatch.setattr("app.main.fetch_all",
+                        lambda t: seen.update(t) or [])
+    client.post("/ingest")
+    assert seen.get("adzuna_queries") == [], "default ingest must not spend the allowance"
+
+
+def test_adzuna_runs_only_when_explicitly_requested(client, monkeypatch):
+    seen = {}
+    monkeypatch.setattr("app.main.fetch_all",
+                        lambda t: seen.update(t) or [])
+    client.post("/ingest?adzuna=true")
+    assert seen.get("adzuna_queries"), "explicit request must inject the manual queries"
+    assert seen["adzuna_queries"] == seen["adzuna_queries_manual"]

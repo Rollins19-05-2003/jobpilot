@@ -106,8 +106,22 @@ def meta() -> dict:
 
 
 @app.post("/ingest")
-def ingest() -> dict:
+def ingest(adzuna: bool = False) -> dict:
+    """Run every configured source.
+
+    `adzuna=true` additionally spends from Adzuna's one-off test allowance.
+    It is deliberately off by default: that plan grants 25 calls in total,
+    not per day, so leaving it on the daily schedule would burn through it
+    inside a week and then fail on every run afterwards. It is also the
+    highest-yielding source we have, which is why it stays reachable on
+    demand rather than being deleted.
+    """
     targets = config.load_targets()
+    if adzuna:
+        manual = targets.get("adzuna_queries_manual") or []
+        targets = {**targets, "adzuna_queries": manual}
+        log.info("adzuna enabled for this run: %d queries from the test allowance",
+                 len(manual))
     fetched = fetch_all(targets)
     new = 0
     with SessionLocal() as s:
