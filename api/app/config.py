@@ -43,6 +43,13 @@ ADZUNA_APP_KEY = os.getenv("ADZUNA_APP_KEY", "")
 # for months; without this, "today's openings" silently includes July's.
 MAX_JOB_AGE_DAYS = int(os.getenv("MAX_JOB_AGE_DAYS", "30"))
 
+# ------------------------------------------------------------ runtime shape
+# Vercel sets VERCEL=1 in its build and function environments. Serverless
+# changes two things: connection pooling is counter-productive, and running
+# schema DDL on every cold start costs the user latency for no gain.
+SERVERLESS = bool(os.getenv("VERCEL") or _flag("SERVERLESS", "false"))
+SKIP_DB_INIT = _flag("SKIP_DB_INIT", "true" if SERVERLESS else "false")
+
 # --- Database: SQLite locally, Supabase Postgres in production ---
 def _normalise_db_url(url: str) -> str:
     """Supabase (and Heroku, and half the internet) hand out `postgres://`
