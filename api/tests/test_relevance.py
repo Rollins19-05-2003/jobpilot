@@ -166,3 +166,85 @@ def test_adzuna_parses_india_results_when_keyed(monkeypatch):
 def test_display_name_overrides_the_slug():
     assert S._company_name("openai", {"display_names": {"openai": "OpenAI"}}) == "OpenAI"
     assert S._company_name("hevo-data", {}) == "Hevo Data"
+
+
+# ------------------------------------------- JSearch v2 (live-verified)
+
+JSEARCH_V2 = {
+    "status": "OK",
+    "data": {
+        "cursor": "abc",
+        "jobs": [{
+            "job_title": "Backend Developer (Python, FastAPI)",
+            "employer_name": "VettedBench",
+            "job_city": "Bengaluru", "job_state": "Karnataka", "job_country": "IN",
+            "job_location": "Bengaluru, Karnataka",
+            "job_apply_link": "https://in.linkedin.com/jobs/view/123",
+            "job_description": "FastAPI and Postgres",
+            "job_posted_at_datetime_utc": "2026-12-18T00:00:00.000Z",
+            "job_is_remote": False,
+        }],
+    },
+}
+
+
+def _keyed(monkeypatch, payload, status=200):
+    monkeypatch.setattr("app.config.RAPIDAPI_KEY", "k")
+    return httpx.Client(transport=httpx.MockTransport(
+        lambda req: httpx.Response(status, json=payload)))
+
+
+def test_jsearch_parses_the_v2_envelope(monkeypatch):
+    """v2 wraps the list as data.jobs; the old endpoint returned data as a
+    bare list. Parsing only the old shape yielded a silent zero."""
+    with _keyed(monkeypatch, JSEARCH_V2) as c:
+        rows = S.fetch_jsearch("backend bangalore", TARGETS, c)
+    assert len(rows) == 1
+    assert rows[0]["company"] == "VettedBench"
+    assert rows[0]["location"] == "Bengaluru, Karnataka"   # not "Bengaluru, IN"
+    assert rows[0]["posted_at"].day == 18
+
+
+def test_jsearch_still_accepts_the_old_bare_list(monkeypatch):
+    """Endpoint rollbacks happen; don't let one return zero jobs silently."""
+    payload = {"data": [{
+        "job_title": "Backend Engineer", "employer_name": "Acme",
+        "job_city": "Bengaluru", "job_country": "IN",
+        "job_apply_link": "https://x", "job_description": "d",
+    }]}
+    with _keyed(monkeypatch, payload) as c:
+        rows = S.fetch_jsearch("backend", TARGETS, c)
+    assert len(rows) == 1 and rows[0]["company"] == "Acme"
+
+
+def test_jsearch_marks_remote_roles_in_the_location(monkeypatch):
+    payload = {"data": {"jobs": [dict(JSEARCH_V2["data"]["jobs"][0],
+                                      job_is_remote=True,
+                                      job_location="Bengaluru, Karnataka")]}}
+    with _keyed(monkeypatch, payload) as c:
+        rows = S.fetch_jsearch("backend", TARGETS, c)
+    assert "Remote" in rows[0]["location"]
+
+
+@pytest.mark.parametrize("status,reason", [(403, "not subscribed"), (404, "endpoint moved")])
+def test_jsearch_reports_the_two_failure_modes_distinctly(monkeypatch, caplog, status, reason):
+    """403 and 404 mean different fixes — a subscription vs an endpoint
+    rename. Both used to surface as one generic warning."""
+    with _keyed(monkeypatch, {}, status=status) as c:
+        with caplog.at_level("ERROR"):
+            assert S.fetch_jsearch("backend", TARGETS, c) == []
+    assert any(str(status) in r.getMessage() for r in caplog.records), \
+        f"{reason} must be logged distinctly"
+
+
+def test_credentials_are_redacted_from_error_logs():
+    """An Adzuna 401 put the live app_key into the error line, because httpx
+    embeds the full URL in the exception text as well as its request log."""
+    msg = S._safe(RuntimeError(
+        "Client error '401 Unauthorized' for url "
+        "'https://api.adzuna.com/v1/api/jobs/in/search/1"
+        "?app_id=34c4fae0&app_key=67401277159748d0a1329d4a1098970c&what=python'"))
+    assert "67401277159748d0a1329d4a1098970c" not in msg
+    assert "34c4fae0" not in msg
+    assert "<redacted>" in msg
+    assert "401 Unauthorized" in msg, "the useful part must survive"

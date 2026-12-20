@@ -22,6 +22,7 @@ six-month-old listing would look fresh on its first crawl.
 """
 import html
 import logging
+import os
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -31,13 +32,29 @@ from .. import config
 
 log = logging.getLogger("jobpilot.ingest")
 
+#: Query-string credentials appear inside httpx's exception text as well as
+#: its request log, so silencing the logger is not enough — an Adzuna 401
+#: printed the live app_key straight into the error line. Everything that
+#: logs an exception from an HTTP call goes through this first.
+_SECRET_RE = re.compile(
+    r"((?:app_key|app_id|api_key|key|token)=)[^&\s\"']+", re.I)
+
+
+def _safe(err: object) -> str:
+    return _SECRET_RE.sub(r"\1<redacted>", str(err))
+
+
 GREENHOUSE_URL = "https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true"
 LEVER_URL = "https://api.lever.co/v0/postings/{slug}?mode=json"
 ASHBY_URL = "https://api.ashbyhq.com/posting-api/job-board/{slug}"
 SMARTRECRUITERS_URL = "https://api.smartrecruiters.com/v1/companies/{slug}/postings"
 SMARTRECRUITERS_DETAIL_URL = "https://api.smartrecruiters.com/v1/companies/{slug}/postings/{post_id}"
 WORKABLE_URL = "https://apply.workable.com/api/v1/widget/accounts/{slug}?details=true"
-JSEARCH_URL = "https://jsearch.p.rapidapi.com/search"
+# RapidAPI removed GET /search; /search-v2 is the live endpoint and it
+# returns a different envelope ({"data": {"jobs": [...]}} rather than
+# {"data": [...]}). Overridable so a future rename is one env var.
+JSEARCH_URL = os.getenv("JSEARCH_URL",
+                        "https://jsearch.p.rapidapi.com/search-v2")
 ADZUNA_URL = "https://api.adzuna.com/v1/api/jobs/in/search/1"
 
 TAG_RE = re.compile(r"<[^>]+>")
@@ -154,7 +171,7 @@ def fetch_greenhouse(slug: str, targets: dict, client: httpx.Client) -> list[dic
                 "posted_at": _parse_date(j.get("first_published") or j.get("updated_at")),
             })
     except Exception as e:  # noqa: BLE001 — one bad board must not kill the run
-        log.warning("greenhouse:%s failed: %s", slug, e)
+        log.warning("greenhouse:%s failed: %s", slug, _safe(e))
     return out
 
 
@@ -183,7 +200,7 @@ def fetch_lever(slug: str, targets: dict, client: httpx.Client) -> list[dict]:
                 "posted_at": _parse_date(j.get("createdAt")),
             })
     except Exception as e:  # noqa: BLE001
-        log.warning("lever:%s failed: %s", slug, e)
+        log.warning("lever:%s failed: %s", slug, _safe(e))
     return out
 
 
@@ -209,7 +226,7 @@ def fetch_ashby(slug: str, targets: dict, client: httpx.Client) -> list[dict]:
                 "posted_at": _parse_date(j.get("publishedAt")),
             })
     except Exception as e:  # noqa: BLE001
-        log.warning("ashby:%s failed: %s", slug, e)
+        log.warning("ashby:%s failed: %s", slug, _safe(e))
     return out
 
 
@@ -256,7 +273,7 @@ def fetch_smartrecruiters(slug: str, targets: dict, client: httpx.Client) -> lis
                 "posted_at": _parse_date(j.get("releasedDate") or j.get("createdOn")),
             })
     except Exception as e:  # noqa: BLE001
-        log.warning("smartrecruiters:%s failed: %s", slug, e)
+        log.warning("smartrecruiters:%s failed: %s", slug, _safe(e))
     return out
 
 
@@ -280,7 +297,7 @@ def fetch_workable(slug: str, targets: dict, client: httpx.Client) -> list[dict]
                 "posted_at": _parse_date(j.get("published_on") or j.get("created_at")),
             })
     except Exception as e:  # noqa: BLE001
-        log.warning("workable:%s failed: %s", slug, e)
+        log.warning("workable:%s failed: %s", slug, _safe(e))
     return out
 
 
@@ -294,18 +311,34 @@ def fetch_jsearch(query: str, targets: dict, client: httpx.Client) -> list[dict]
     try:
         r = client.get(
             JSEARCH_URL,
-            params={"query": query, "num_pages": 1, "date_posted": "week",
-                    "country": "in"},
+            params={"query": query, "page": 1, "num_pages": 1,
+                    "date_posted": "week", "country": "in"},
             headers={
                 "X-RapidAPI-Key": config.RAPIDAPI_KEY,
                 "X-RapidAPI-Host": "jsearch.p.rapidapi.com",
             },
             timeout=30,
         )
+        if r.status_code == 403:
+            log.error("jsearch: 403 — key not subscribed to this API on RapidAPI")
+            return out
+        if r.status_code == 404:
+            log.error("jsearch: 404 on %s — endpoint moved again; set JSEARCH_URL",
+                      JSEARCH_URL)
+            return out
         r.raise_for_status()
-        for j in r.json().get("data", []):
+        payload = (r.json() or {}).get("data")
+        # v2 wraps the list; the old endpoint returned it bare. Accept both so
+        # an endpoint rollback doesn't silently yield zero jobs.
+        rows = payload.get("jobs", []) if isinstance(payload, dict) else (payload or [])
+        for j in rows:
             title = j.get("job_title", "")
-            location = ", ".join(x for x in (j.get("job_city"), j.get("job_country")) if x)
+            # job_location is already "Bengaluru, Karnataka"; the city+country
+            # concat produced "Bengaluru, IN", which reads worse and loses state.
+            location = j.get("job_location") or ", ".join(
+                x for x in (j.get("job_city"), j.get("job_country")) if x)
+            if j.get("job_is_remote") and "remote" not in location.lower():
+                location = f"{location}, Remote".strip(", ")
             if not _matches(title, location, targets):
                 continue
             out.append({
@@ -318,7 +351,7 @@ def fetch_jsearch(query: str, targets: dict, client: httpx.Client) -> list[dict]
                 "posted_at": _parse_date(j.get("job_posted_at_datetime_utc")),
             })
     except Exception as e:  # noqa: BLE001
-        log.warning("jsearch:%r failed: %s", query, e)
+        log.warning("jsearch:%r failed: %s", query, _safe(e))
     return out
 
 
@@ -359,7 +392,7 @@ def fetch_adzuna(query: str, targets: dict, client: httpx.Client) -> list[dict]:
                 "posted_at": _parse_date(j.get("created")),
             })
     except Exception as e:  # noqa: BLE001
-        log.warning("adzuna:%r failed: %s", query, e)
+        log.warning("adzuna:%r failed: %s", query, _safe(e))
     return out
 
 

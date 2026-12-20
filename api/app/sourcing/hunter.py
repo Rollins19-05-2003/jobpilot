@@ -23,6 +23,7 @@ name from any other source be turned into a probable address later without
 spending anything.
 """
 import logging
+import re
 
 import httpx
 
@@ -31,6 +32,18 @@ from ..db import consume, usage_this_month
 from .base import PeopleProvider, SourcedPerson, trim_profile
 
 log = logging.getLogger("jobpilot.sourcing.hunter")
+
+#: Query-string credentials appear inside httpx's exception text as well as
+#: its request log, so silencing the logger is not enough — an Adzuna 401
+#: printed the live app_key straight into the error line. Everything that
+#: logs an exception from an HTTP call goes through this first.
+_SECRET_RE = re.compile(
+    r"((?:app_key|app_id|api_key|key|token)=)[^&\s\"']+", re.I)
+
+
+def _safe(err: object) -> str:
+    return _SECRET_RE.sub(r"\1<redacted>", str(err))
+
 
 DOMAIN_SEARCH_URL = "https://api.hunter.io/v2/domain-search"
 EMAIL_FINDER_URL = "https://api.hunter.io/v2/email-finder"
@@ -139,7 +152,7 @@ class HunterProvider(PeopleProvider):
             r.raise_for_status()
             data = (r.json() or {}).get("data") or {}
         except Exception as e:  # noqa: BLE001 — a dead provider must not kill sourcing
-            log.warning("hunter search failed for %s: %s", domain or company_name, e)
+            log.warning("hunter search failed for %s: %s", domain or company_name, _safe(e))
             return []
 
         organization = data.get("organization") or company_name
@@ -185,7 +198,7 @@ class HunterProvider(PeopleProvider):
             r.raise_for_status()
             data = (r.json() or {}).get("data") or {}
         except Exception as e:  # noqa: BLE001
-            log.warning("hunter enrich failed for %s: %s", person.full_name, e)
+            log.warning("hunter enrich failed for %s: %s", person.full_name, _safe(e))
             return person
         email = (data.get("email") or "").strip()
         if not email:
