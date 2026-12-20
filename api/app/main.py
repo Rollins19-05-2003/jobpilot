@@ -13,7 +13,7 @@ Outreach, sourcing and the approve->send queue live in their routers.
   GET  /meta            what's configured, for the dashboard to render against
 """
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -172,20 +172,28 @@ def score(limit: int = 30) -> dict:
 def digest() -> dict:
     from .outreach.router import due_followups
 
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=config.DIGEST_WINDOW_HOURS)
     with SessionLocal() as s:
-        today = (
-            s.query(Job)
-            .filter(Job.fit_score.isnot(None), Job.status == "found")
-            .order_by(Job.fit_score.desc()).limit(8).all()
-        )
-        new_count = s.query(Job).filter(Job.status == "found").count()
-        jobs = [j.as_dict() for j in today]
+        scored = s.query(Job).filter(Job.fit_score.isnot(None), Job.status == "found")
+        fresh = (scored.filter(Job.created_at >= cutoff)
+                 .order_by(Job.fit_score.desc()).limit(8).all())
+        # "New" is what arrived in the window. Counting every row on file and
+        # calling it new made the header say the same wrong number daily.
+        new_count = s.query(Job).filter(Job.created_at >= cutoff).count()
+        strong_total = scored.filter(Job.fit_score >= config.STRONG_FIT).count()
+        # Nothing new is the normal case on a free tier, so fall back to the
+        # best open roles rather than sending an empty message — build_digest
+        # labels the fallback so the two cannot be confused.
+        rows = fresh or scored.order_by(Job.fit_score.desc()).limit(8).all()
+        jobs = [j.as_dict() for j in rows]
         followups = [c.as_dict() for c in due_followups(s)]
         replies_pending = s.query(Contact).filter(Contact.status == "replied").count()
     outreach = telegram.build_outreach_section(followups, replies_pending)
-    text = telegram.build_digest(jobs, new_count, outreach)
+    text = telegram.build_digest(jobs, new_count, strong_total,
+                                 is_new=bool(fresh), outreach_section=outreach)
     sent = telegram.send(text)
-    return {"sent": sent, "jobs_in_digest": len(jobs), "followups_due": len(followups)}
+    return {"sent": sent, "new": new_count, "strong_open": strong_total,
+            "jobs_in_digest": len(jobs), "followups_due": len(followups)}
 
 
 @app.post("/pipeline/run")

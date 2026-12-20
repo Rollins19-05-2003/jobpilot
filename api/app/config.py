@@ -65,6 +65,11 @@ DATABASE_URL = _normalise_db_url(
     os.getenv("DATABASE_URL", f"sqlite:///{BASE_DIR / 'jobpilot.db'}")
 )
 
+# How far back the morning digest counts a job as "new". The cron runs once
+# a day; 26 hours gives the window a little overlap, so a run that starts
+# late reports the roles a 24-hour window would have silently dropped.
+DIGEST_WINDOW_HOURS = int(os.getenv("DIGEST_WINDOW_HOURS", "26"))
+
 # --- Scoring thresholds ---
 STRONG_FIT = int(os.getenv("STRONG_FIT_THRESHOLD", "75"))
 MIN_FIT_TO_KEEP = int(os.getenv("MIN_FIT_TO_KEEP", "40"))
