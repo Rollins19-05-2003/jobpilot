@@ -31,15 +31,63 @@ from . import drafter, hooks
 
 log = logging.getLogger("jobpilot.autopilot")
 
-# Hosts that are an ATS, not the employer — parsing a domain out of these
-# would send Apollo looking for people who work at Greenhouse.
-ATS_HOSTS = {
+# Hosts that are an ATS or an aggregator, not the employer. Parsing a domain
+# out of one of these sends the people-search after the wrong company —
+# an Adzuna listing's redirect_url is adzuna.in, which would have had Hunter
+# spending credits to find people who work at Adzuna.
+_AGGREGATOR_ROOTS = (
+    "greenhouse.io", "lever.co", "ashbyhq.com", "workable.com",
+    "smartrecruiters.com", "recruitee.com", "teamtailor.com", "bamboohr.com",
+    "myworkdayjobs.com", "workday.com", "icims.com", "taleo.net",
+    "successfactors.com", "jobvite.com", "breezy.hr", "zohorecruit.com",
+    "linkedin.com", "indeed.com", "naukri.com", "adzuna.in", "adzuna.com",
+    "glassdoor.com", "glassdoor.co.in", "ziprecruiter.com", "monster.com",
+    "monsterindia.com", "shine.com", "timesjobs.com", "foundit.in",
+    "instahyre.com", "cutshort.io", "hirist.com", "hirist.tech", "iimjobs.com",
+    "wellfound.com", "angel.co", "dice.com", "simplyhired.com", "talent.com",
+    "jooble.org", "careerjet.com", "jobstreet.com", "apna.co", "expertia.ai",
+    "internshala.com", "weekday.works",
+    # NOT google.com: Google for Jobs is a search surface, not a URL that
+    # appears here, and google.com is a legitimate employer domain on the
+    # target list. Listing it sent Google's own careers URL to "no domain".
+)
+
+
+def _is_aggregator(host: str) -> bool:
+    """True for an ATS/job-board host, including any subdomain of one."""
+    return any(host == root or host.endswith("." + root)
+               for root in _AGGREGATOR_ROOTS)
+
+
+#: Kept as a set for the existing tests; membership is the exact-host case.
+ATS_HOSTS = set(_AGGREGATOR_ROOTS) | {
     "boards.greenhouse.io", "job-boards.greenhouse.io", "jobs.lever.co",
     "jobs.ashbyhq.com", "apply.workable.com", "jobs.smartrecruiters.com",
-    "linkedin.com", "www.linkedin.com", "indeed.com", "www.indeed.com",
-    "naukri.com", "www.naukri.com", "greenhouse.io", "lever.co",
-    "ashbyhq.com", "workable.com", "smartrecruiters.com",
+    "www.linkedin.com", "www.indeed.com", "www.naukri.com", "www.adzuna.in",
 }
+
+
+#: A company's own careers site lives on a subdomain that has no mailboxes:
+#: SAP's listing gave jobs.sap.com, which Hunter resolves to nobody while
+#: sap.com resolves immediately. Strip the label, keep the company.
+_CAREERS_LABELS = ("jobs", "job", "careers", "career", "apply", "boards",
+                   "talent", "work", "hiring", "recruiting", "join")
+
+
+#: Second-level labels that are part of the public suffix, not the company.
+#: Without this, "apply.co.uk" strips down to "co.uk".
+_PUBLIC_SECOND_LEVEL = {"co", "com", "net", "org", "gov", "ac", "edu", "or", "ne"}
+
+
+def _strip_careers_subdomain(host: str) -> str:
+    parts = host.split(".")
+    while len(parts) > 2 and parts[0] in _CAREERS_LABELS:
+        rest = parts[1:]
+        # Stop if stripping would leave a bare public suffix like "co.uk".
+        if len(rest) == 2 and rest[0] in _PUBLIC_SECOND_LEVEL:
+            break
+        parts = rest
+    return ".".join(parts)
 
 
 def domain_for(company: Company) -> str:
@@ -51,8 +99,8 @@ def domain_for(company: Company) -> str:
             continue
         host = (urlparse(url if "://" in url else f"https://{url}").hostname or "").lower()
         host = host[4:] if host.startswith("www.") else host
-        if host and host not in ATS_HOSTS and not host.endswith(".greenhouse.io"):
-            return host
+        if host and not _is_aggregator(host):
+            return _strip_careers_subdomain(host)
     return ""
 
 
@@ -112,7 +160,7 @@ def run_for_job(session, job: Job, *, max_contacts: int | None = None,
     }
 
     if not registry.available_providers():
-        result["skipped"].append({"reason": "no sourcing provider configured — set APOLLO_API_KEY"})
+        result["skipped"].append({"reason": "no sourcing provider configured — set HUNTER_API_KEY"})
         return result
 
     company = resolve_company(session, job)
@@ -171,8 +219,13 @@ def run_for_job(session, job: Job, *, max_contacts: int | None = None,
         if not (contact.hook or "").strip():
             generated = hooks.generate_hook(profile, contact_dict, company_dict, job_dict)
             if generated is None:
-                result["skipped"].append(
-                    {"person": label, "reason": "no grounded hook — profile too thin"})
+                # These are different problems with different fixes, and
+                # reporting an LLM outage as "profile too thin" sent a real
+                # debugging session chasing the data instead of the 503.
+                reason = ("hook model unavailable — try again shortly"
+                          if hooks.last_failure_was_transport()
+                          else "no grounded hook — nothing specific to say")
+                result["skipped"].append({"person": label, "reason": reason})
                 continue
             contact.hook = generated["hook"]
             contact.hook_auto = True

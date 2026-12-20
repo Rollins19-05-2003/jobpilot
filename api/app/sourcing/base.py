@@ -10,6 +10,8 @@ commercial LinkedIn data API — and it shut down in 2025. Scraping with your
 own account risks the account your job search runs on. Licensed providers
 return the same fields for cents, so the trade is not close.
 """
+import re
+
 from dataclasses import dataclass, field
 
 # Title keyword -> persona. First match wins, so order matters: "head of
@@ -33,6 +35,34 @@ TECHNICAL_WORDS = ("engineer", "engineering", "developer", "software",
                    "sre", "devops", "infrastructure", "platform", "data")
 
 
+#: Needles short enough to appear inside unrelated words. "cto" is the one
+#: that bit: it is a substring of "dire(cto)r", so every Director in the
+#: company was being classified as an engineering leader.
+_WORD_NEEDLES = {"cto", "sre", "vp", "ta", "it", "qa", "ai", "ml"}
+
+
+def _norm(title: str) -> str:
+    """Lowercase, punctuation to spaces, padded — so word matching works."""
+    return " " + re.sub(r"[^a-z0-9+#]+", " ", (title or "").lower()).strip() + " "
+
+
+def _hit(needle: str, text: str) -> bool:
+    return f" {needle} " in text if needle in _WORD_NEEDLES else needle in text
+
+
+#: Functions that are not worth a cold email about an engineering opening.
+#: Hunter returns whoever it has for a domain, which at a large company is
+#: mostly comms, marketing and sales — people who cannot help and will
+#: remember being asked.
+OFF_TARGET_WORDS = (
+    "communication", "marketing", "public relations", "press", "brand",
+    "sales", "account executive", "business development", "revenue",
+    "customer success", "support", "finance", "accounting", "legal",
+    "counsel", "procurement", "facilities", "office manager", "executive assistant",
+    "design", "content", "social media", "partnerships", "investor",
+)
+
+
 def infer_persona(title: str) -> str:
     """Map a job title to the template we will write them.
 
@@ -42,15 +72,34 @@ def infer_persona(title: str) -> str:
     "Vice President of Engineering", and the old fallback labelled both
     "recruiter" — which would have sent a VP a please-forward-my-CV email.
     """
-    t = (title or "").lower()
+    t = _norm(title)
     for needles, persona in PERSONA_HINTS:
-        if any(n in t for n in needles):
+        if any(_hit(n, t) for n in needles):
             return persona
     # Unrecognised but technical -> treat as an engineer. Asking an engineer
     # for advice reads fine either way; pitching a VP like a recruiter does not.
-    if any(w in t for w in TECHNICAL_WORDS):
+    if any(_hit(w, t) for w in TECHNICAL_WORDS):
         return "eng_manager"
     return "recruiter"
+
+
+def is_worth_contacting(title: str) -> bool:
+    """Would a cold note about an engineering role make sense to this person?
+
+    Better to surface nobody than the Head of Communications. An irrelevant
+    cold email is not a neutral outcome — it burns the one impression you
+    get at that company, and it burns a sourcing credit to do it.
+    """
+    t = _norm(title)
+    if not t.strip():
+        return False
+    if any(_hit(w, t) for w in OFF_TARGET_WORDS):
+        return False
+    recruiting = any(_hit(w, t) for w in
+                     ("recruit", "talent", "sourcer", "staffing", "people ops", "hr"))
+    technical = any(_hit(w, t) for w in TECHNICAL_WORDS)
+    leadership = any(_hit(w, t) for w in ("founder", "co founder", "cofounder", "cto"))
+    return recruiting or technical or leadership
 
 
 @dataclass

@@ -10,6 +10,7 @@ fails immediately — retrying those just wastes quota and delays the error.
 """
 import logging
 import random
+import re
 import time
 
 import httpx
@@ -18,14 +19,30 @@ from . import config
 
 log = logging.getLogger("jobpilot.llm")
 
+#: Gemini authenticates with ?key= in the URL, and httpx puts the full URL
+#: in its exception text — a 503 logged the live API key verbatim.
+_SECRET_RE = re.compile(r"((?:key|api_key|token)=)[^&\s\"']+", re.I)
+
+
+def _safe(err: object) -> str:
+    return _SECRET_RE.sub(r"\1<redacted>", str(err))
+
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 MAX_ATTEMPTS = 3
 BASE_DELAY = 2.0
 
 
 def generate(model: str, prompt: str, *, temperature: float,
-             timeout: float = 90.0) -> dict | None:
-    """POST one prompt to Gemini, expecting JSON back. None on failure."""
+             timeout: float = 90.0, _allow_fallback: bool = True) -> dict | None:
+    """POST one prompt to Gemini, expecting JSON back. None on failure.
+
+    On a free tier an individual model goes unavailable fairly often —
+    gemini-3.5-flash returned 503 on every attempt while the lighter scoring
+    model answered fine. Rather than let one model's capacity block the whole
+    outreach chain, a retryable failure falls back to GEMINI_MODEL once.
+    Quality drops slightly; silence drops to zero, which is the better trade
+    for a nightly job nobody is watching.
+    """
     if not config.GEMINI_API_KEY:
         log.error("GEMINI_API_KEY not set")
         return None
@@ -40,9 +57,12 @@ def generate(model: str, prompt: str, *, temperature: float,
     }
 
     last = ""
+    transient = False      # only a transient failure is worth another model
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             r = httpx.post(url, json=body, timeout=timeout)
+            if r.status_code in RETRYABLE_STATUS:
+                transient = True
             if r.status_code in RETRYABLE_STATUS and attempt < MAX_ATTEMPTS:
                 last = f"HTTP {r.status_code}"
                 # Full jitter: several jobs in one batch must not all wake up
@@ -56,6 +76,7 @@ def generate(model: str, prompt: str, *, temperature: float,
             return r.json()
         except httpx.TimeoutException as e:
             last = f"timeout: {e}"
+            transient = True
             if attempt < MAX_ATTEMPTS:
                 delay = random.uniform(0, BASE_DELAY * (2 ** (attempt - 1)))
                 log.warning("Gemini timeout (%s), retry %d/%d in %.1fs",
@@ -63,10 +84,18 @@ def generate(model: str, prompt: str, *, temperature: float,
                 time.sleep(delay)
                 continue
         except Exception as e:  # noqa: BLE001 — caller decides what a failure means
-            last = str(e)
+            last = _safe(e)
             break
     log.warning("Gemini call failed after %d attempts (%s): %s",
                 attempt, model, last)
+    fallback = config.GEMINI_MODEL
+    # Only a capacity problem is worth a second model. A 403 or a malformed
+    # prompt fails identically everywhere, so falling back would double the
+    # latency and the quota burn to reach the same error.
+    if transient and _allow_fallback and fallback and fallback != model:
+        log.warning("falling back from %s to %s", model, fallback)
+        return generate(fallback, prompt, temperature=temperature,
+                        timeout=timeout, _allow_fallback=False)
     return None
 
 

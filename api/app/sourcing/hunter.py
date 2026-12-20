@@ -54,19 +54,46 @@ MAX_PER_DOMAIN = 10
 PROFILE_KEYS = ("position", "seniority", "department", "confidence",
                 "linkedin", "twitter", "verification", "company_pattern")
 
-#: Hunter filters by department, which is far cheaper than fetching everyone
-#: and filtering client-side. Recruiters live in "hr"; the engineers and
-#: managers worth writing to live in "it" and "executive".
-PERSONA_DEPARTMENTS = {
-    "recruiter": "hr",
-    "ta": "hr",
-    "eng_manager": "it",
-}
+#: Hunter can filter by department. Useful when the caller wants exactly one
+#: kind of person, actively harmful otherwise: the default persona set spans
+#: recruiters AND engineers, and filtering that to "hr" returned nothing for
+#: Turing while the same search unfiltered found a Software Developer with a
+#: verified address. A department is only sent when the request is clearly
+#: one-sided.
+_RECRUITING_WORDS = ("recruit", "talent", "sourcer", "staffing", "people ops")
+# Role nouns only. "technical" and "technology" are too weak: they make
+# "technical recruiter" read as engineering, which is exactly backwards.
+_ENGINEERING_WORDS = ("engineer", "engineering", "developer", "software",
+                      "architect", "cto", "sre", "devops")
 
 
-def _looks_like_recruiting(titles: list[str]) -> bool:
+def _department_for(titles: list[str]) -> str:
+    """"hr", "it", or "" meaning do not filter."""
     joined = " ".join(titles).lower()
-    return any(k in joined for k in ("recruit", "talent", "sourcer", "staffing"))
+    recruiting = any(k in joined for k in _RECRUITING_WORDS)
+    engineering = any(k in joined for k in _ENGINEERING_WORDS)
+    if recruiting and not engineering:
+        return "hr"
+    if engineering and not recruiting:
+        return "it"
+    return ""          # mixed or unknown: take whoever Hunter has, rank later
+
+
+#: Aggregators report an employer_name that is a posting label, not a
+#: company: JSearch gave "SAP Careers", which Hunter resolves to nothing
+#: while "SAP" resolves immediately. Only board noise and legal suffixes are
+#: stripped — "Hevo Data" and "Impact Analytics" must survive intact.
+_NAME_NOISE = {"careers", "career", "jobs", "job", "hiring", "recruitment",
+               "recruiting", "inc", "inc.", "llc", "ltd", "ltd.", "limited",
+               "pvt", "pvt.", "private", "corp", "corp.", "corporation",
+               "gmbh", "plc", "co.", "india"}
+
+
+def clean_company_name(name: str) -> str:
+    words = (name or "").strip().split()
+    while len(words) > 1 and words[-1].lower().strip(",") in _NAME_NOISE:
+        words.pop()
+    return " ".join(words) or (name or "").strip()
 
 
 def _to_person(raw: dict, *, organization: str, pattern: str) -> SourcedPerson:
@@ -136,10 +163,10 @@ class HunterProvider(PeopleProvider):
         if domain:
             params["domain"] = domain
         else:
-            params["company"] = company_name
-        department = PERSONA_DEPARTMENTS["recruiter" if _looks_like_recruiting(titles)
-                                         else "eng_manager"]
-        params["department"] = department
+            params["company"] = clean_company_name(company_name)
+        department = _department_for(titles)
+        if department:
+            params["department"] = department
 
         try:
             r = httpx.get(DOMAIN_SEARCH_URL, params=params, timeout=30)
@@ -168,8 +195,8 @@ class HunterProvider(PeopleProvider):
         if people:
             consume(session, self.name, len(people), config.HUNTER_MONTHLY_LOOKUPS)
         log.info("hunter: %d people for %s (dept=%s, %d credits, %d left)",
-                 len(people), domain or company_name, department, len(people),
-                 self._remaining(session))
+                 len(people), domain or company_name, department or "any",
+                 len(people), self._remaining(session))
         return people
 
     def enrich(self, person: SourcedPerson, *, session) -> SourcedPerson:

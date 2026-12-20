@@ -130,6 +130,39 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+
+export type SendRow = {
+  draft_id: number;
+  company: string | null;
+  contact: string | null;
+  role_title: string;
+  email: string;
+  persona: string;
+  opening: string | null;
+  subject: string;
+  body: string;
+  status: string;
+  email_verified: boolean;
+};
+
+export type BulkRun = {
+  jobs: number;
+  queued: number;
+  found: number;
+  missing_job_ids: number[];
+  credits_spent: Record<string, number>;
+  credits_remaining: Record<string, number>;
+  runs: {
+    job_id: number;
+    job_title: string;
+    company: string;
+    found: number;
+    queued: number;
+    contacts: { name: string; email: string; subject: string; persona: string }[];
+    skipped: { person?: string; reason: string }[];
+  }[];
+};
+
 export const api = {
   get: <T,>(p: string) => request<T>(p),
   post: <T,>(p: string, body?: unknown) =>

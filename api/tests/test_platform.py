@@ -235,12 +235,45 @@ def test_permanent_error_is_not_retried(monkeypatch):
 def test_retries_are_bounded(monkeypatch):
     from app import llm
     monkeypatch.setattr("app.config.GEMINI_API_KEY", "k")
+    monkeypatch.setattr("app.config.GEMINI_MODEL", "m")   # same model: no fallback
     monkeypatch.setattr("app.llm.time.sleep", lambda _s: None)
     calls = []
     monkeypatch.setattr("app.llm.httpx.post",
                         lambda *a, **k: calls.append(1) or _resp(503))
     assert llm.generate("m", "p", temperature=0.2) is None
     assert len(calls) == llm.MAX_ATTEMPTS
+
+
+def test_a_down_model_falls_back_to_the_other_one(monkeypatch):
+    """gemini-3.5-flash returned 503 on every attempt while the lighter
+    scoring model answered fine; one model's capacity must not block the
+    whole outreach chain."""
+    from app import llm
+    monkeypatch.setattr("app.config.GEMINI_API_KEY", "k")
+    monkeypatch.setattr("app.config.GEMINI_MODEL", "lite")
+    monkeypatch.setattr("app.llm.time.sleep", lambda _s: None)
+    seen = []
+
+    def by_model(url, **k):
+        seen.append("lite" if "lite" in url else "flash")
+        return _resp(200) if "lite" in url else _resp(503)
+
+    monkeypatch.setattr("app.llm.httpx.post", by_model)
+    out = llm.extract_text(llm.generate("flash", "p", temperature=0.7))
+    assert out == '{"ok": true}'
+    assert "lite" in seen, "must have tried the fallback model"
+
+
+def test_fallback_is_bounded_to_one_extra_model(monkeypatch):
+    from app import llm
+    monkeypatch.setattr("app.config.GEMINI_API_KEY", "k")
+    monkeypatch.setattr("app.config.GEMINI_MODEL", "lite")
+    monkeypatch.setattr("app.llm.time.sleep", lambda _s: None)
+    calls = []
+    monkeypatch.setattr("app.llm.httpx.post",
+                        lambda *a, **k: calls.append(1) or _resp(503))
+    assert llm.generate("flash", "p", temperature=0.2) is None
+    assert len(calls) == llm.MAX_ATTEMPTS * 2, "one retry budget per model, no more"
 
 
 def test_malformed_envelope_returns_none(monkeypatch):
