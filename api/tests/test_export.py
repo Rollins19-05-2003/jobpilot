@@ -40,11 +40,39 @@ def test_workbook_passes_broken_formula_scan(client):
     verify_workbook(_export(client))  # raises on #REF!/#NAME? or wrong sheets
 
 
-def test_export_contains_no_email_sending_machinery(client):
-    # Ethics guard: the workbook teaches manual sending; the API must not send.
-    from app.main import app
-    paths = {r.path for r in app.routes}
-    assert not any("send" in p for p in paths if p.startswith("/outreach"))
+def test_sending_requires_explicit_human_approval(client):
+    """The ethics rail, re-pointed.
+
+    This used to assert that no send route existed at all. Sending is now a
+    real feature, so the invariant worth defending moved: a draft must never
+    leave the building without a human approving it, and the daily cap must
+    be enforced server-side rather than by whatever client is calling.
+    """
+    client.post("/companies/seed")
+    cid = client.post("/contacts", json={
+        "company": "Razorpay", "first_name": "Priya", "persona": "recruiter",
+        "hook": "payments team", "email": "priya@razorpay.com",
+    }).json()["id"]
+
+    from app.db import OutreachDraft, SessionLocal
+    with SessionLocal() as s:
+        row = OutreachDraft(contact_id=cid, template_version="A", subject="s",
+                            body="b", status="queued", to_email="priya@razorpay.com")
+        s.add(row)
+        s.commit()
+        draft_id = row.id
+
+    # An unapproved draft cannot be sent, even though Gmail is unconfigured —
+    # the 409 must come from the gate, before any transport is touched.
+    r = client.post(f"/outreach/send/{draft_id}")
+    assert r.status_code == 409
+    assert "approve" in r.json()["detail"].lower()
+
+    # The cap is reported by the API, not assumed by the UI.
+    budget = client.get("/outreach/send-budget").json()
+    assert budget["daily_cap"] >= 1
+    assert budget["remaining"] <= budget["daily_cap"]
+    assert budget["gmail_configured"] is False
 
 
 @pytest.mark.skipif(shutil.which("soffice") is None, reason="LibreOffice not installed")

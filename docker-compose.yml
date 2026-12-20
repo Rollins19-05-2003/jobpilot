@@ -8,9 +8,24 @@ services:
       - ./data:/app/data
     environment:
       - DATABASE_URL=sqlite:////app/data/jobpilot.db
+      - PORT=8000
+      - ALLOWED_ORIGINS=http://localhost:3000
 
+  web:
+    build: ./web
+    ports: ["3000:3000"]
+    depends_on: [api]
+    environment:
+      # Server-side only — the browser never receives these.
+      - JOBPILOT_API_URL=http://api:8000
+      - JOBPILOT_API_TOKEN=${API_TOKEN:-}
+
+  # Kept for local orchestration and because the workflow JSON documents the
+  # original design. In production Cloud Scheduler does this job for free —
+  # see deploy/deploy.sh.
   n8n:
     image: n8nio/n8n:latest
+    profiles: ["n8n"]
     ports: ["5678:5678"]
     environment:
       - GENERIC_TIMEZONE=Asia/Kolkata

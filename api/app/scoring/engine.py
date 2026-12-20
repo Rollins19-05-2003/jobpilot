@@ -1,13 +1,13 @@
 """Gemini scoring engine (free tier). Compares a JD to the profile,
 returns structured JSON: fit_score, verdict, matched_skills, gaps, pitch_line.
-Plain REST via httpx — no heavy SDK, easy to swap providers later.
+
+Transport (and retry on transient 5xx/429) lives in app.llm — plain REST, no
+heavy SDK, so swapping providers means changing one module.
 """
 import json
 import logging
 
-import httpx
-
-from .. import config
+from .. import config, llm
 
 log = logging.getLogger("jobpilot.scoring")
 
@@ -47,18 +47,12 @@ def score_job(profile: dict, job: dict) -> dict | None:
     if not config.GEMINI_API_KEY:
         log.error("GEMINI_API_KEY not set — cannot score")
         return None
-    url = config.GEMINI_URL.format(model=config.GEMINI_MODEL, key=config.GEMINI_API_KEY)
-    body = {
-        "contents": [{"parts": [{"text": build_prompt(profile, job)}]}],
-        "generationConfig": {
-            "temperature": 0.2,
-            "responseMimeType": "application/json",
-        },
-    }
     try:
-        r = httpx.post(url, json=body, timeout=60)
-        r.raise_for_status()
-        text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+        # temperature 0.2: triage wants the same JD to score the same way twice.
+        text = llm.extract_text(llm.generate(
+            config.GEMINI_MODEL, build_prompt(profile, job), temperature=0.2))
+        if text is None:
+            return None
         data = json.loads(text)
         # Minimal validation
         data["fit_score"] = max(0, min(100, int(data.get("fit_score", 0))))

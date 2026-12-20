@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Deploy JobPilot's API to Cloud Run and wire up Cloud Scheduler.
+#
+# Everything here fits inside Google Cloud's always-free tier:
+#   Cloud Run       2M requests + 180k vCPU-s + 360k GiB-s per month
+#   Cloud Scheduler 3 jobs free per billing account — this uses exactly 2
+#   Artifact Reg.   0.5 GB storage free
+#   Cloud Build     120 build-minutes/day free
+#
+# A billing account must still be attached (Google requires one even for the
+# free tier). Set a $1 budget alert if that makes you nervous.
+#
+# Usage:
+#   cp deploy/env.deploy.example deploy/env.deploy   # fill it in
+#   ./deploy/deploy.sh
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV_FILE="${HERE}/env.deploy"
+[[ -f "$ENV_FILE" ]] || { echo "missing $ENV_FILE — copy env.deploy.example and fill it in"; exit 1; }
+# shellcheck disable=SC1090
+set -a; source "$ENV_FILE"; set +a
+
+: "${GCP_PROJECT:?set GCP_PROJECT in deploy/env.deploy}"
+: "${DATABASE_URL:?set DATABASE_URL (Supabase session-pooler URI)}"
+: "${API_TOKEN:?set API_TOKEN — generate with: openssl rand -hex 32}"
+: "${GEMINI_API_KEY:?set GEMINI_API_KEY}"
+
+REGION="${REGION:-asia-south1}"
+SERVICE="${SERVICE:-jobpilot-api}"
+
+echo "==> project ${GCP_PROJECT}, region ${REGION}, service ${SERVICE}"
+gcloud config set project "$GCP_PROJECT" >/dev/null
+
+echo "==> enabling APIs (idempotent)"
+gcloud services enable \
+  run.googleapis.com \
+  cloudbuild.googleapis.com \
+  cloudscheduler.googleapis.com \
+  artifactregistry.googleapis.com \
+  gmail.googleapis.com >/dev/null
+
+# Env vars are passed with ^@^ as the delimiter because several values
+# (DATABASE_URL, ALLOWED_ORIGINS) legitimately contain commas.
+ENV_VARS="^@^DATABASE_URL=${DATABASE_URL}"
+ENV_VARS="${ENV_VARS}@API_TOKEN=${API_TOKEN}"
+ENV_VARS="${ENV_VARS}@REQUIRE_AUTH=true"
+ENV_VARS="${ENV_VARS}@GEMINI_API_KEY=${GEMINI_API_KEY}"
+ENV_VARS="${ENV_VARS}@GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.1-flash-lite}"
+ENV_VARS="${ENV_VARS}@DRAFT_MODEL=${DRAFT_MODEL:-gemini-3.5-flash}"
+ENV_VARS="${ENV_VARS}@TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}"
+ENV_VARS="${ENV_VARS}@TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}"
+ENV_VARS="${ENV_VARS}@RAPIDAPI_KEY=${RAPIDAPI_KEY:-}"
+ENV_VARS="${ENV_VARS}@APOLLO_API_KEY=${APOLLO_API_KEY:-}"
+ENV_VARS="${ENV_VARS}@PDL_API_KEY=${PDL_API_KEY:-}"
+ENV_VARS="${ENV_VARS}@GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}"
+ENV_VARS="${ENV_VARS}@GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}"
+ENV_VARS="${ENV_VARS}@GOOGLE_REFRESH_TOKEN=${GOOGLE_REFRESH_TOKEN:-}"
+ENV_VARS="${ENV_VARS}@GMAIL_SENDER=${GMAIL_SENDER:-}"
+ENV_VARS="${ENV_VARS}@GMAIL_SENDER_NAME=${GMAIL_SENDER_NAME:-}"
+ENV_VARS="${ENV_VARS}@ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-http://localhost:3000}"
+
+echo "==> deploying from source (Cloud Build builds the Dockerfile in api/)"
+# --allow-unauthenticated puts IAM out of the way; the service still refuses
+# every request without our own bearer token (REQUIRE_AUTH=true above), which
+# is what lets Vercel and Scheduler call it with a plain header.
+gcloud run deploy "$SERVICE" \
+  --source ./api \
+  --region "$REGION" \
+  --platform managed \
+  --allow-unauthenticated \
+  --memory 512Mi \
+  --cpu 1 \
+  --min-instances 0 \
+  --max-instances 2 \
+  --concurrency 10 \
+  --timeout 900 \
+  --set-env-vars "$ENV_VARS"
+
+URL="$(gcloud run services describe "$SERVICE" --region "$REGION" --format='value(status.url)')"
+echo "==> live at ${URL}"
+curl -fsS "${URL}/health" && echo
+
+schedule_job() {
+  local name="$1" cron="$2" path="$3"
+  if gcloud scheduler jobs describe "$name" --location "$REGION" >/dev/null 2>&1; then
+    echo "==> updating scheduler job ${name}"
+    gcloud scheduler jobs update http "$name" --location "$REGION" \
+      --schedule "$cron" --time-zone "Asia/Kolkata" \
+      --uri "${URL}${path}" --http-method POST \
+      --update-headers "Authorization=Bearer ${API_TOKEN}" \
+      --attempt-deadline 1800s
+  else
+    echo "==> creating scheduler job ${name}"
+    gcloud scheduler jobs create http "$name" --location "$REGION" \
+      --schedule "$cron" --time-zone "Asia/Kolkata" \
+      --uri "${URL}${path}" --http-method POST \
+      --headers "Authorization=Bearer ${API_TOKEN}" \
+      --attempt-deadline 1800s
+  fi
+}
+
+# Exactly two jobs — the free tier allows three.
+schedule_job jobpilot-daily  "0 8 * * *" "/pipeline/run?autopilot=true"
+schedule_job jobpilot-weekly "0 9 * * 1" "/outreach/weekly-review"
+
+cat <<EOF
+
+Done.
+
+  API            ${URL}
+  Daily  08:00   /pipeline/run?autopilot=true
+  Weekly Mon 09  /outreach/weekly-review
+
+Next:
+  1. Deploy the dashboard:
+       cd web && npx vercel --prod
+     then set these in Vercel's project settings (both server-side only):
+       JOBPILOT_API_URL=${URL}
+       JOBPILOT_API_TOKEN=${API_TOKEN}
+  2. Add your Vercel URL to ALLOWED_ORIGINS here and re-run this script.
+  3. Link Gmail: open ${URL}/gmail/oauth/start, approve, then put the
+     returned refresh_token in deploy/env.deploy and re-run.
+EOF

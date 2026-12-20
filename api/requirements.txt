@@ -4,3 +4,6 @@ httpx==0.28.*
 sqlalchemy==2.0.*
 pydantic==2.*
 openpyxl==3.1.*
+# Postgres driver for Supabase. Unused on SQLite, but the image is built once
+# and deployed to Cloud Run where DATABASE_URL always points at Postgres.
+psycopg[binary]==3.2.*

@@ -29,6 +29,8 @@ FAKE_GEMINI_DRAFT = (
 
 
 class FakeResponse:
+    status_code = 200
+
     def __init__(self, text: str):
         self._text = text
 
@@ -49,5 +51,6 @@ def mock_gemini(monkeypatch):
         return FakeResponse(FAKE_GEMINI_DRAFT)
 
     monkeypatch.setattr("app.config.GEMINI_API_KEY", "test-key")
-    monkeypatch.setattr("app.outreach.drafter.httpx.post", fake_post)
+    # Transport now lives in app.llm, shared by scorer, drafter and hooks.
+    monkeypatch.setattr("app.llm.httpx.post", fake_post)
     return prompts
