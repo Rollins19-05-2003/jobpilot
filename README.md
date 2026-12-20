@@ -88,7 +88,7 @@ Companies page, and **Fetch new jobs** on Today.
 | `PDL_API_KEY` | dashboard.peopledatalabs.com | 100/mo, emails masked | thinner personalization |
 | `GOOGLE_*` | Cloud Console → Gmail API | free | drafts queue but can't send |
 | `RAPIDAPI_KEY` | rapidapi.com → JSearch | ~200 req/mo | no LinkedIn/Indeed coverage |
-| `ADZUNA_APP_ID` + `_KEY` | [developer.adzuna.com](https://developer.adzuna.com) | ~250/day | no Naukri or Indian-board coverage |
+| ~~`ADZUNA_APP_ID`~~ | developer.adzuna.com | **25 calls then card required** | nothing — JSearch covers it |
 
 ## The dashboard
 

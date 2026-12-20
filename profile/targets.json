@@ -2,7 +2,7 @@
   "_comment": "Board slugs, not display names. Verify each: boards-api.greenhouse.io/v1/boards/<slug>/jobs, api.lever.co/v0/postings/<slug>, api.ashbyhq.com/posting-api/job-board/<slug>, api.smartrecruiters.com/v1/companies/<slug>/postings, apply.workable.com/api/v1/widget/accounts/<slug>.",
   "_comment_verified": "Probed live on 2026-12-20: 210 global + 645 India-company/ATS combinations tested, boards that returned nothing reachable were dropped. SmartRecruiters turned out to be where Indian companies concentrate (Swiggy, Freshworks, Bluestone) and was previously almost unused; Paytm on Lever is the single largest India board found.",
   "_comment_location": "keywords_location is India-only. Remote handling lives in code: strip the word 'remote' and if nothing meaningful remains (or only a token from remote_global_tokens) the role is open to India. 'Remote US', 'Remote - Estonia' and 'Remote, AMER' all leak past a region blocklist, which is why this is an allowlist.",
-  "_comment_keys": "jsearch_queries need RAPIDAPI_KEY (LinkedIn/Indeed via Google-for-Jobs, ~200 req/mo). adzuna_queries need ADZUNA_APP_ID + ADZUNA_APP_KEY (Naukri and Indian boards via adzuna.in, ~250 calls/day). Both free; both no-op silently when unset.",
+  "_comment_keys": "jsearch_queries need RAPIDAPI_KEY \u2014 JSearch Basic is genuinely free (200 req/month, no card) and reaches LinkedIn/Indeed/Naukri via Google for Jobs. NOTE: the live endpoint is /search-v2; RapidAPI removed /search. adzuna_queries need ADZUNA_APP_ID + ADZUNA_APP_KEY, but see _comment_adzuna \u2014 that plan is NOT free beyond 25 test calls. Both no-op silently when unset.",
   "greenhouse": [
     "groww",
     "netradyne",
@@ -48,11 +48,7 @@
     "python backend developer india",
     "software engineer backend remote india"
   ],
-  "adzuna_queries": [
-    "backend engineer python",
-    "software engineer backend",
-    "python developer"
-  ],
+  "adzuna_queries": [],
   "display_names": {
     "openai": "OpenAI",
     "mongodb": "MongoDB",
@@ -146,5 +142,6 @@
     " architect ",
     " chief "
   ],
-  "_comment_pruned": "Dropped 2026-12-20 after a per-board funnel audit: openai, cloudflare, datadog, elastic, agoda, gitlab, notion, perplexity, grafanalabs, twilio, bluestone, pinecone, navi, porter. Each passed the title filter in volume but returned zero India-located roles. India-native boards are kept even at zero today \u2014 they post in cycles."
+  "_comment_pruned": "Dropped 2026-12-20 after a per-board funnel audit: openai, cloudflare, datadog, elastic, agoda, gitlab, notion, perplexity, grafanalabs, twilio, bluestone, pinecone, navi, porter. Each passed the title filter in volume but returned zero India-located roles. India-native boards are kept even at zero today \u2014 they post in cycles.",
+  "_comment_adzuna": "DISABLED deliberately \u2014 not a bug. Adzuna's signup needs no card, but the resulting plan is 'Pending Activation: 25 test calls' and real access requires adding a card and choosing a paid plan. At 3 queries/run the allowance dies in 8 days and then every run logs auth errors forever. The 25 test calls were spent once on 2026-12-20 and harvested 96 India jobs, which are in the DB. To re-enable for another one-off harvest, put the queries back: ['backend engineer python', 'software engineer backend', 'python developer']. The adapter works and is tested; only the plan is the problem. JSearch covers the same Naukri/LinkedIn ground on a genuinely free 200 req/month tier."
 }
