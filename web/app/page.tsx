@@ -2,9 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import {
-  api, Draft, Job, Meta, SendBudget, scoreClass, timeAgo,
-} from "@/lib/api";
+import { Draft, Job, Meta, SendBudget, api, postedAge, scoreClass } from "@/lib/api";
 
 type Stats = {
   sent: number;
@@ -206,7 +204,10 @@ export default function Today() {
                     <td className="nowrap">{j.company}</td>
                     <td className="nowrap">{j.location}</td>
                     <td className="nowrap" style={{ color: "var(--muted)", fontSize: 13 }}>
-                      {timeAgo(j.created_at)}
+                      <span style={{ color: postedAge(j).fresh ? "var(--good)" : undefined,
+                                     fontWeight: postedAge(j).fresh ? 600 : undefined }}>
+                        {postedAge(j).label}
+                      </span>
                     </td>
                   </tr>
                 ))}

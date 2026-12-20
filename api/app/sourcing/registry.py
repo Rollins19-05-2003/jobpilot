@@ -11,15 +11,17 @@ import re
 from .. import config
 from ..db import ProviderUsage, usage_this_month
 from .apollo import ApolloProvider
-from .base import SourcedPerson
+from .hunter import HunterProvider
+from .base import SourcedPerson, is_worth_contacting
 from .pdl import PDLProvider
 
 log = logging.getLogger("jobpilot.sourcing")
 
 # Order matters: search takes the first available, enrich runs them all.
-PROVIDERS = [ApolloProvider(), PDLProvider()]
+PROVIDERS = [HunterProvider(), ApolloProvider(), PDLProvider()]
 
 BUDGETS = {
+    "hunter": lambda: config.HUNTER_MONTHLY_LOOKUPS,
     "apollo": lambda: config.APOLLO_MONTHLY_CREDITS,
     "pdl": lambda: config.PDL_MONTHLY_LOOKUPS,
     "hunter": lambda: config.HUNTER_MONTHLY_LOOKUPS,
@@ -49,6 +51,28 @@ def provider_status(session) -> dict:
             "remaining": max(0, budget - used),
         })
     return {"providers": out, "any_configured": bool(available_providers())}
+
+
+def remaining_budget(session) -> dict[str, int]:
+    """Credits left this month, per configured provider."""
+    return {p["provider"]: p["remaining"]
+            for p in provider_status(session)["providers"] if p["configured"]}
+
+
+def any_budget_left(session) -> bool:
+    """False when every configured provider is out of credits.
+
+    A bulk run checks this between jobs so it stops once rather than logging
+    the same exhaustion error for every remaining opening.
+    """
+    budgets = remaining_budget(session)
+    if not budgets:
+        return False
+    # A provider whose search is free (Apollo-style) can always still run.
+    for p in PROVIDERS:
+        if p.available() and p.search_is_free:
+            return True
+    return any(v > 0 for v in budgets.values())
 
 
 def titles_for(personas: list[str]) -> list[str]:
@@ -89,19 +113,37 @@ def relevance(person: SourcedPerson, job_title: str = "") -> float:
 def search_people(*, company_name: str, domain: str = "",
                   personas: list[str] | None = None,
                   job_title: str = "", limit: int = 3, session) -> list[SourcedPerson]:
-    """Find humans at a company, ranked for this opening. Costs 0 credits."""
+    """Find humans at a company, ranked for this opening.
+
+    Free providers are over-fetched (limit * 4) so `relevance` has a real pool
+    to rank; a provider that bills per result is asked for exactly what we
+    need, because over-fetching it would spend four credits to discard three.
+    """
     personas = personas or ["recruiter", "ta", "eng_manager"]
     titles = titles_for(personas)
     for provider in PROVIDERS:
         if not provider.available():
             continue
+        ask = limit * 4 if provider.search_is_free else limit
         found = provider.search(company_name=company_name, domain=domain,
-                                titles=titles, limit=limit * 4, session=session)
-        if found:
-            found.sort(key=lambda p: relevance(p, job_title), reverse=True)
-            return found[:limit]
+                                titles=titles, limit=ask, session=session)
+        # Hunter returns whoever it has for a domain, which at a large
+        # company is mostly comms, marketing and sales. A live SAP search
+        # surfaced two Communications directors and drafted both of them an
+        # email about a Java backend role. Returning nobody is the better
+        # outcome: a misdirected cold email burns the one impression you get.
+        on_target = [p for p in found if is_worth_contacting(p.title or p.headline)]
+        dropped = len(found) - len(on_target)
+        if dropped:
+            log.info("dropped %d off-target contact(s) at %s: %s", dropped,
+                     company_name or domain,
+                     ", ".join(f"{p.full_name} ({p.title})"
+                               for p in found if p not in on_target))
+        if on_target:
+            on_target.sort(key=lambda p: relevance(p, job_title), reverse=True)
+            return on_target[:limit]
     if not available_providers():
-        log.warning("no sourcing providers configured — set APOLLO_API_KEY")
+        log.warning("no sourcing providers configured — set HUNTER_API_KEY")
     return []
 
 

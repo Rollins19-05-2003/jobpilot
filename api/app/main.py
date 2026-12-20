@@ -30,6 +30,12 @@ from .sourcing.registry import provider_status
 from .sourcing.router import router as sourcing_router
 
 logging.basicConfig(level=logging.INFO, format="%(name)s | %(message)s")
+
+# Hunter and Adzuna authenticate with the key in the query string, and httpx
+# logs the full request URL at INFO — which would write live API keys into
+# Cloud Run's logs. Nothing here needs httpx's request log.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("jobpilot")
 
 app = FastAPI(title="JobPilot", version="0.3.0")
@@ -100,8 +106,22 @@ def meta() -> dict:
 
 
 @app.post("/ingest")
-def ingest() -> dict:
+def ingest(adzuna: bool = False) -> dict:
+    """Run every configured source.
+
+    `adzuna=true` additionally spends from Adzuna's one-off test allowance.
+    It is deliberately off by default: that plan grants 25 calls in total,
+    not per day, so leaving it on the daily schedule would burn through it
+    inside a week and then fail on every run afterwards. It is also the
+    highest-yielding source we have, which is why it stays reachable on
+    demand rather than being deleted.
+    """
     targets = config.load_targets()
+    if adzuna:
+        manual = targets.get("adzuna_queries_manual") or []
+        targets = {**targets, "adzuna_queries": manual}
+        log.info("adzuna enabled for this run: %d queries from the test allowance",
+                 len(manual))
     fetched = fetch_all(targets)
     new = 0
     with SessionLocal() as s:
@@ -122,7 +142,8 @@ def score(limit: int = 30) -> dict:
     with SessionLocal() as s:
         pending = (
             s.query(Job).filter(Job.fit_score.is_(None), Job.status == "found")
-            .order_by(Job.created_at.desc()).limit(limit).all()
+            .order_by(Job.posted_at.desc().nullslast(), Job.created_at.desc())
+            .limit(limit).all()
         )
         for i, job in enumerate(pending):
             if i:

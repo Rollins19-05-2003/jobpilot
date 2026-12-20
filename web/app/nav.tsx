@@ -7,6 +7,7 @@ const LINKS = [
   { href: "/", label: "Today" },
   { href: "/jobs", label: "Jobs" },
   { href: "/outreach", label: "Outreach" },
+  { href: "/send-list", label: "Send list" },
   { href: "/companies", label: "Companies" },
   { href: "/settings", label: "Settings" },
 ];

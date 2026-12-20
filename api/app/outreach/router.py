@@ -7,7 +7,10 @@ and every mail provider's good graces.
 import logging
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, HTTPException, Query
+import csv
+import io
+
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel
 
 from .. import config, gmail, telegram
@@ -370,6 +373,70 @@ def outreach_queue(
              else q.filter(OutreachDraft.status.in_(["draft", "queued", "approved", "failed"])))
         rows = q.order_by(OutreachDraft.generated_at.desc()).limit(limit).all()
         return [r.as_dict() for r in rows]
+
+
+@router.get("/outreach/send-list")
+def send_list(
+    status: str | None = Query(default=None),
+    job_id: int | None = Query(default=None),
+) -> list[dict]:
+    """Flat, paste-ready outreach list: who, where, subject, body.
+
+    This is the no-Gmail path. Everything needed to send by hand is on one
+    row, so the dashboard can offer a copy button per message and a CSV of
+    the lot. Drafts with no address are excluded — a row you cannot send is
+    noise in a list whose whole purpose is sending.
+    """
+    with SessionLocal() as s:
+        q = s.query(OutreachDraft)
+        q = (q.filter(OutreachDraft.status == status) if status
+             else q.filter(OutreachDraft.status.in_(["draft", "queued", "approved"])))
+        if job_id is not None:
+            q = q.filter(OutreachDraft.job_id == job_id)
+        rows = q.order_by(OutreachDraft.generated_at.desc()).all()
+        # Built inside the session on purpose: these rows walk the contact
+        # relationship, which raises DetachedInstanceError once it closes.
+        out = []
+        for r in rows:
+            d = r.as_dict()
+            if not (d.get("to_email") or "").strip():
+                continue
+            contact = r.contact
+            out.append({
+                "draft_id": d["id"],
+                "company": d["company"],
+                "contact": d["contact"],
+                "role_title": contact.role_title if contact else "",
+                "email": d["to_email"],
+                "persona": contact.persona if contact else "",
+                "opening": d["job_title"],
+                "subject": d["subject"],
+                "body": d["body"],
+                "status": d["status"],
+                "email_verified": bool(contact.email_verified) if contact else False,
+            })
+        return out
+
+
+@router.get("/outreach/send-list.csv")
+def send_list_csv(status: str | None = Query(default=None),
+                  job_id: int | None = Query(default=None)) -> Response:
+    """The same list as a spreadsheet, for mail-merge or manual sending."""
+    rows = send_list(status=status, job_id=job_id)
+    buf = io.StringIO()
+    cols = ["company", "contact", "role_title", "email", "persona",
+            "opening", "subject", "body", "email_verified", "status"]
+    # QUOTE_ALL because bodies contain commas and newlines, and a CSV that
+    # breaks when opened in Excel is worse than no CSV.
+    w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore",
+                       quoting=csv.QUOTE_ALL, lineterminator="\r\n")
+    w.writeheader()
+    w.writerows(rows)
+    return Response(
+        content=buf.getvalue().encode("utf-8-sig"),   # BOM so Excel reads UTF-8
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="jobpilot-outreach.csv"'},
+    )
 
 
 @router.get("/outreach/send-budget")

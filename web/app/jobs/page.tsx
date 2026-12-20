@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { api, Job, Meta, scoreClass, timeAgo } from "@/lib/api";
+import { api, BulkRun, Job, Meta, postedAge, scoreClass } from "@/lib/api";
 
 const STATUSES = ["found", "shortlisted", "applied", "replied", "interview", "offer", "rejected", "skipped"];
 
@@ -22,6 +22,9 @@ export default function Jobs() {
   const [busyId, setBusyId] = useState<number | null>(null);
   const [runs, setRuns] = useState<Record<number, AutopilotRun>>({});
   const [expanded, setExpanded] = useState<number | null>(null);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulk, setBulk] = useState<BulkRun | null>(null);
 
   const load = useCallback(async () => {
     setError("");
@@ -55,6 +58,32 @@ export default function Jobs() {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusyId(null);
+    }
+  }
+
+  function toggle(id: number) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  async function draftSelected() {
+    if (!selected.size) return;
+    setBulkBusy(true);
+    setError("");
+    setBulk(null);
+    try {
+      const ids = jobs.filter((j) => selected.has(j.id)).map((j) => j.id);
+      const run = await api.post<BulkRun>("/autopilot/jobs", { job_ids: ids });
+      setBulk(run);
+      setSelected(new Set());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBulkBusy(false);
     }
   }
 
@@ -96,7 +125,70 @@ export default function Jobs() {
         <span style={{ color: "var(--muted)", fontSize: 13 }}>{jobs.length} shown</span>
       </div>
 
+      <div className="filters" style={{ marginTop: -4 }}>
+        <label className="row" style={{ gap: 6, fontSize: 13 }}>
+          <input
+            type="checkbox"
+            checked={jobs.length > 0 && selected.size === jobs.length}
+            onChange={(e) =>
+              setSelected(e.target.checked ? new Set(jobs.map((j) => j.id)) : new Set())
+            }
+          />
+          Select all shown
+        </label>
+        <button
+          className="primary"
+          onClick={() => void draftSelected()}
+          disabled={!selected.size || bulkBusy}
+          title="Finds the people hiring for each role and writes an email to each. Spends sourcing credits; sends nothing."
+        >
+          {bulkBusy
+            ? "Drafting…"
+            : `Draft outreach for ${selected.size || "selected"}${selected.size ? " selected" : ""}`}
+        </button>
+        {selected.size > 0 && (
+          <span style={{ color: "var(--muted)", fontSize: 13 }}>
+            up to {selected.size * 3} contacts · costs sourcing credits · nothing is sent
+          </span>
+        )}
+      </div>
+
       {error && <div className="banner bad">{error}</div>}
+
+      {bulk && (
+        <div className="panel" style={{ marginBottom: 12 }}>
+          <div className="panel-head">
+            <h3 style={{ margin: 0 }}>
+              Drafted {bulk.queued} message{bulk.queued === 1 ? "" : "s"} across {bulk.jobs} opening
+              {bulk.jobs === 1 ? "" : "s"}
+            </h3>
+            <a className="sm button primary" href="/send-list">Open send list →</a>
+          </div>
+          <p style={{ margin: "6px 0 0", fontSize: 13, color: "var(--muted)" }}>
+            {bulk.found} people found.{" "}
+            {Object.entries(bulk.credits_spent).map(([k, v]) => `${v} ${k} credits spent`).join(", ") ||
+              "no credits spent"}
+            {Object.entries(bulk.credits_remaining).length > 0 &&
+              ` · ${Object.entries(bulk.credits_remaining)
+                .map(([k, v]) => `${v} ${k} left`)
+                .join(", ")}`}
+            . Nothing has been sent.
+          </p>
+          {bulk.runs.some((r) => r.skipped.length > 0) && (
+            <ul style={{ margin: "8px 0 0", paddingLeft: 18, fontSize: 13, color: "var(--muted)" }}>
+              {bulk.runs.flatMap((r) =>
+                r.skipped.map((sk, i) => (
+                  <li key={`${r.job_id}-${i}`}>
+                    <strong>{r.company}</strong>
+                    {sk.person ? ` · ${sk.person}` : ""} — {sk.reason}
+                  </li>
+                )),
+              )}
+            </ul>
+          )}
+        </div>
+      )}
+
       {loading && <div className="loading">Loading…</div>}
 
       {!loading && jobs.length === 0 && (
@@ -114,6 +206,13 @@ export default function Jobs() {
         return (
           <div className="panel" key={j.id} style={{ marginBottom: 10 }}>
             <div className="panel-head">
+              <input
+                type="checkbox"
+                checked={selected.has(j.id)}
+                onChange={() => toggle(j.id)}
+                aria-label={`Select ${j.title}`}
+                style={{ marginRight: 2, flexShrink: 0 }}
+              />
               <span className={`score ${scoreClass(j.fit_score)}`}>{j.fit_score ?? "—"}</span>
               <div style={{ minWidth: 0, flex: 1 }}>
                 <h3>
@@ -121,7 +220,11 @@ export default function Jobs() {
                 </h3>
                 <div style={{ fontSize: 13, color: "var(--muted)" }}>
                   {j.company} · {j.location} · <span className="mono">{j.source}</span> ·{" "}
-                  {timeAgo(j.created_at)}
+                  <span title={j.posted_at ? "employer's posting date" : "date we first saw it"}
+                        style={{ color: postedAge(j).fresh ? "var(--good)" : undefined,
+                                 fontWeight: postedAge(j).fresh ? 600 : undefined }}>
+                    {postedAge(j).label}
+                  </span>
                 </div>
               </div>
               <div className="row">

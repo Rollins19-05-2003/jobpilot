@@ -34,6 +34,15 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 # Aggregates Google-for-Jobs (LinkedIn/Naukri/Indeed postings) legally.
 RAPIDAPI_KEY = os.getenv("RAPIDAPI_KEY", "")
 
+# Adzuna's India index — the practical route to Naukri listings, which have
+# no public API. Free tier, two values, both from developer.adzuna.com.
+ADZUNA_APP_ID = os.getenv("ADZUNA_APP_ID", "")
+ADZUNA_APP_KEY = os.getenv("ADZUNA_APP_KEY", "")
+
+# A job older than this is dropped at ingest. Boards keep stale roles listed
+# for months; without this, "today's openings" silently includes July's.
+MAX_JOB_AGE_DAYS = int(os.getenv("MAX_JOB_AGE_DAYS", "30"))
+
 # --- Database: SQLite locally, Supabase Postgres in production ---
 def _normalise_db_url(url: str) -> str:
     """Supabase (and Heroku, and half the internet) hand out `postgres://`
@@ -101,7 +110,11 @@ HUNTER_API_KEY = os.getenv("HUNTER_API_KEY", "")
 # can't silently burn a free tier. Set to 0 to disable a provider entirely.
 APOLLO_MONTHLY_CREDITS = int(os.getenv("APOLLO_MONTHLY_CREDITS", "75"))
 PDL_MONTHLY_LOOKUPS = int(os.getenv("PDL_MONTHLY_LOOKUPS", "100"))
-HUNTER_MONTHLY_LOOKUPS = int(os.getenv("HUNTER_MONTHLY_LOOKUPS", "25"))
+# 50/month is the recurring free grant. A live account can briefly read
+# higher (one-off promo credits, e.g. for watching their onboarding
+# video) -- do NOT budget against that number, or the month after the
+# bonus expires every run past credit 50 fails mid-flight.
+HUNTER_MONTHLY_LOOKUPS = int(os.getenv("HUNTER_MONTHLY_LOOKUPS", "50"))
 
 # Titles we look for when sourcing humans at a target company, by persona.
 SOURCING_TITLES = {

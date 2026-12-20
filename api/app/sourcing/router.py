@@ -14,7 +14,7 @@ Nothing here sends anything. The chain always stops at a queued draft.
 import logging
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .. import config
 from ..db import Company, Contact, Job, SessionLocal
@@ -144,6 +144,56 @@ def autopilot_job(
                                        require_email=require_email)
         s.commit()
         return result
+
+
+class BulkAutopilotIn(BaseModel):
+    job_ids: list[int] = Field(min_length=1, max_length=25)
+    max_contacts: int | None = Field(default=None, ge=1, le=10)
+    require_email: bool = True
+
+
+@router.post("/autopilot/jobs")
+def autopilot_jobs(body: BulkAutopilotIn) -> dict:
+    """Source -> hook -> draft -> queue for a hand-picked set of openings.
+
+    This is the "I ticked these six jobs" path. It spends sourcing credits,
+    so the budget is checked before the run and reported after: a silent
+    halfway-through-the-list exhaustion is the failure worth avoiding. Jobs
+    are processed in the order given and the run stops cleanly when the
+    provider budget is gone, rather than logging the same error per job.
+    """
+    with SessionLocal() as s:
+        before = registry.remaining_budget(s)
+        runs, missing = [], []
+        for job_id in body.job_ids:
+            job = s.get(Job, job_id)
+            if job is None:
+                missing.append(job_id)
+                continue
+            if not registry.any_budget_left(s):
+                runs.append({"job_id": job_id, "job_title": job.title,
+                             "company": job.company, "found": 0, "queued": 0,
+                             "contacts": [],
+                             "skipped": [{"reason": "sourcing budget exhausted — "
+                                          "remaining jobs not attempted"}]})
+                continue
+            runs.append(autopilot.run_for_job(
+                s, job, max_contacts=body.max_contacts,
+                require_email=body.require_email))
+        s.commit()
+        after = registry.remaining_budget(s)
+
+    spent = {k: before.get(k, 0) - v for k, v in after.items()
+             if before.get(k, 0) != v}
+    return {
+        "jobs": len(body.job_ids),
+        "queued": sum(r["queued"] for r in runs),
+        "found": sum(r["found"] for r in runs),
+        "missing_job_ids": missing,
+        "credits_spent": spent,
+        "credits_remaining": after,
+        "runs": runs,
+    }
 
 
 @router.post("/autopilot/daily")
