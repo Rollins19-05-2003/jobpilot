@@ -18,17 +18,38 @@ PERSONA_HINTS: list[tuple[tuple[str, ...], str]] = [
     (("talent acquisition", "head of talent", "talent partner", "talent lead"), "ta"),
     (("recruiter", "recruiting", "sourcer", "staffing"), "recruiter"),
     (("engineering manager", "director of engineering", "head of engineering",
-      "vp engineering", "vp of engineering", "director, engineering",
-      "senior engineering manager", "principal engineer", "staff engineer",
-      "tech lead", "team lead"), "eng_manager"),
+      "vp engineering", "vp of engineering", "vice president of engineering",
+      "director, engineering", "senior engineering manager",
+      "head of software", "head of platform", "head of technology",
+      "head of product engineering", "chief technology", "cto",
+      "principal engineer", "staff engineer", "tech lead", "team lead"),
+     "eng_manager"),
 ]
+
+#: Fallback signal. A title we do not recognise but which is clearly technical
+#: belongs to an engineer, not a recruiter.
+TECHNICAL_WORDS = ("engineer", "engineering", "developer", "software",
+                   "technology", "technical", "architect", "programmer",
+                   "sre", "devops", "infrastructure", "platform", "data")
 
 
 def infer_persona(title: str) -> str:
+    """Map a job title to the template we will write them.
+
+    Getting this wrong is not cosmetic: persona picks the template, and
+    Template A pitches credentials at a recruiter while Template B asks an
+    engineer for advice. A live Hunter search returned "Head of Software" and
+    "Vice President of Engineering", and the old fallback labelled both
+    "recruiter" — which would have sent a VP a please-forward-my-CV email.
+    """
     t = (title or "").lower()
     for needles, persona in PERSONA_HINTS:
         if any(n in t for n in needles):
             return persona
+    # Unrecognised but technical -> treat as an engineer. Asking an engineer
+    # for advice reads fine either way; pitching a VP like a recruiter does not.
+    if any(w in t for w in TECHNICAL_WORDS):
+        return "eng_manager"
     return "recruiter"
 
 

@@ -30,6 +30,12 @@ from .sourcing.registry import provider_status
 from .sourcing.router import router as sourcing_router
 
 logging.basicConfig(level=logging.INFO, format="%(name)s | %(message)s")
+
+# Hunter and Adzuna authenticate with the key in the query string, and httpx
+# logs the full request URL at INFO — which would write live API keys into
+# Cloud Run's logs. Nothing here needs httpx's request log.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("jobpilot")
 
 app = FastAPI(title="JobPilot", version="0.3.0")

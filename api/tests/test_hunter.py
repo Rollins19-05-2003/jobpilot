@@ -189,3 +189,24 @@ def test_billed_providers_are_not_over_fetched_by_the_registry(provider, monkeyp
         registry.search_people(company_name="Razorpay", domain="razorpay.com",
                                limit=2, session=s)
     assert int(sent["limit"]) == 2, "billed provider must be asked for exactly `limit`"
+
+
+# ------------------------------------- persona, from the live Hunter run
+
+@pytest.mark.parametrize("title,expected", [
+    # These two came back from a real sarvam.ai / hevodata.com search and
+    # were both mislabelled "recruiter", which picks the wrong template.
+    ("Head of Software", "eng_manager"),
+    ("Vice President of Engineering", "eng_manager"),
+    ("Director of Sales Engineering", "eng_manager"),
+    ("Head of Security", "recruiter"),
+    ("Technical Recruiter", "recruiter"),
+    ("Talent Acquisition Partner", "ta"),
+    ("Engineering Manager", "eng_manager"),
+    ("Backend Engineer", "eng_manager"),
+    ("Chief Technology Officer", "eng_manager"),
+    ("Office Administrator", "recruiter"),
+])
+def test_persona_inference_covers_real_titles(title, expected):
+    from app.sourcing.base import infer_persona
+    assert infer_persona(title) == expected

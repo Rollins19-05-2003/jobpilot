@@ -110,7 +110,9 @@ HUNTER_API_KEY = os.getenv("HUNTER_API_KEY", "")
 # can't silently burn a free tier. Set to 0 to disable a provider entirely.
 APOLLO_MONTHLY_CREDITS = int(os.getenv("APOLLO_MONTHLY_CREDITS", "75"))
 PDL_MONTHLY_LOOKUPS = int(os.getenv("PDL_MONTHLY_LOOKUPS", "100"))
-HUNTER_MONTHLY_LOOKUPS = int(os.getenv("HUNTER_MONTHLY_LOOKUPS", "50"))
+# Live free account reports 60 searches/month, not the 50 the pricing
+# page documents. Measured beats documented.
+HUNTER_MONTHLY_LOOKUPS = int(os.getenv("HUNTER_MONTHLY_LOOKUPS", "60"))
 
 # Titles we look for when sourcing humans at a target company, by persona.
 SOURCING_TITLES = {
