@@ -89,6 +89,11 @@ class PeopleProvider:
     name = "base"
     #: credits charged per enrich() call, deducted from the monthly budget
     enrich_cost = 1
+    #: True when search() is free (Apollo), False when the provider bills per
+    #: result returned (Hunter). The registry over-fetches from free providers
+    #: to get a better ranking pool; doing that to a billed one would quietly
+    #: burn four times the credits per company.
+    search_is_free = True
 
     def available(self) -> bool:
         return False

@@ -11,15 +11,17 @@ import re
 from .. import config
 from ..db import ProviderUsage, usage_this_month
 from .apollo import ApolloProvider
+from .hunter import HunterProvider
 from .base import SourcedPerson
 from .pdl import PDLProvider
 
 log = logging.getLogger("jobpilot.sourcing")
 
 # Order matters: search takes the first available, enrich runs them all.
-PROVIDERS = [ApolloProvider(), PDLProvider()]
+PROVIDERS = [HunterProvider(), ApolloProvider(), PDLProvider()]
 
 BUDGETS = {
+    "hunter": lambda: config.HUNTER_MONTHLY_LOOKUPS,
     "apollo": lambda: config.APOLLO_MONTHLY_CREDITS,
     "pdl": lambda: config.PDL_MONTHLY_LOOKUPS,
     "hunter": lambda: config.HUNTER_MONTHLY_LOOKUPS,
@@ -89,19 +91,25 @@ def relevance(person: SourcedPerson, job_title: str = "") -> float:
 def search_people(*, company_name: str, domain: str = "",
                   personas: list[str] | None = None,
                   job_title: str = "", limit: int = 3, session) -> list[SourcedPerson]:
-    """Find humans at a company, ranked for this opening. Costs 0 credits."""
+    """Find humans at a company, ranked for this opening.
+
+    Free providers are over-fetched (limit * 4) so `relevance` has a real pool
+    to rank; a provider that bills per result is asked for exactly what we
+    need, because over-fetching it would spend four credits to discard three.
+    """
     personas = personas or ["recruiter", "ta", "eng_manager"]
     titles = titles_for(personas)
     for provider in PROVIDERS:
         if not provider.available():
             continue
+        ask = limit * 4 if provider.search_is_free else limit
         found = provider.search(company_name=company_name, domain=domain,
-                                titles=titles, limit=limit * 4, session=session)
+                                titles=titles, limit=ask, session=session)
         if found:
             found.sort(key=lambda p: relevance(p, job_title), reverse=True)
             return found[:limit]
     if not available_providers():
-        log.warning("no sourcing providers configured — set APOLLO_API_KEY")
+        log.warning("no sourcing providers configured — set HUNTER_API_KEY")
     return []
 
 
