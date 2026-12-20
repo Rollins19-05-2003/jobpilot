@@ -114,8 +114,13 @@ bearer secured the API from the internet; nothing secured the proxy.
 
 A correct password mints an HttpOnly, Secure, SameSite=Lax cookie holding
 nothing but an expiry and an HMAC over it, valid 30 days. There is no session
-store to keep. `AUTH_SECRET` signs it, defaulting to the password, so changing
-the password invalidates every existing session.
+store to keep. `AUTH_SECRET` signs it; set it to its own value and rotating it
+is how you revoke every outstanding session at once. Leave it unset and it
+falls back to the password, which makes a password change do the same thing.
+
+There is no server-side session store, so signing out only clears the cookie
+in that browser — the token itself stays valid until it expires. Rotating
+`AUTH_SECRET` is the only way to kill a token you cannot reach.
 
 Auth is optional for local `npm run dev` — the same convenience the API makes
 with `API_TOKEN` — but mandatory once deployed: Vercel sets `VERCEL=1`, and a
