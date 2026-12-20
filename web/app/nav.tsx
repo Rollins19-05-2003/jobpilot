@@ -12,7 +12,7 @@ const LINKS = [
   { href: "/settings", label: "Settings" },
 ];
 
-export default function Nav() {
+export default function Nav({ showSignOut = false }: { showSignOut?: boolean }) {
   const path = usePathname();
   return (
     <nav className="main">
@@ -25,6 +25,7 @@ export default function Nav() {
           {l.label}
         </Link>
       ))}
+      {showSignOut && <a className="signout" href="/auth/logout">Sign out</a>}
     </nav>
   );
 }

@@ -27,6 +27,13 @@ log = logging.getLogger("jobpilot.db")
 _engine_kwargs: dict = {"future": True, "pool_pre_ping": True}
 if config.DATABASE_URL.startswith("sqlite"):
     _engine_kwargs.pop("pool_pre_ping")
+elif config.SERVERLESS:
+    # On Vercel every invocation may land on a fresh instance, so SQLAlchemy's
+    # own pool has nothing to reuse and only holds Postgres connections open
+    # that nobody will claim. Supabase's pooler is the real pool; ours just
+    # leaks against it. NullPool opens and closes per checkout instead.
+    from sqlalchemy.pool import NullPool
+    _engine_kwargs["poolclass"] = NullPool
 
 engine = create_engine(config.DATABASE_URL, **_engine_kwargs)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, future=True)
@@ -308,6 +315,16 @@ def ensure_columns() -> None:
 
 
 def init_db() -> None:
+    """Create tables and add any missing columns.
+
+    Skipped on serverless, where this would run DDL on every cold start to
+    discover there is nothing to do — latency on the user's first request in
+    exchange for nothing. The GitHub Actions pipeline calls init_db() once
+    per run, which is the right place for it.
+    """
+    if config.SKIP_DB_INIT:
+        log.info("skipping init_db (SKIP_DB_INIT set)")
+        return
     Base.metadata.create_all(engine)
     ensure_columns()
 

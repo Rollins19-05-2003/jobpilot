@@ -101,8 +101,30 @@ Companies page, and **Fetch new jobs** on Today.
 - **Settings** — what the running API can actually do, and how much free tier
   is left this month.
 
-The browser never holds the API token. Every call goes through a Next.js
-route handler that attaches it server-side.
+### Signing in
+
+The dashboard is private: one password, set as `AUTH_PASSWORD`, checked in
+`web/middleware.ts` before any page or proxy route runs.
+
+The middleware guards `/api/*` as well as the pages, and that is the whole
+point. The browser never holds the API bearer token — a Next.js route handler
+attaches it server-side — so protecting only the pages would have left the
+proxy answering with the entire database to anyone who knew the URL. The
+bearer secured the API from the internet; nothing secured the proxy.
+
+A correct password mints an HttpOnly, Secure, SameSite=Lax cookie holding
+nothing but an expiry and an HMAC over it, valid 30 days. There is no session
+store to keep. `AUTH_SECRET` signs it, defaulting to the password, so changing
+the password invalidates every existing session.
+
+Auth is optional for local `npm run dev` — the same convenience the API makes
+with `API_TOKEN` — but mandatory once deployed: Vercel sets `VERCEL=1`, and a
+hosted instance with no password returns 503 rather than quietly serving the
+dashboard to the internet.
+
+> Next.js inlines `process.env` into the Edge bundle at **build** time, so
+> changing `AUTH_PASSWORD` in the Vercel dashboard needs a redeploy to take
+> effect. Editing the variable alone will not change who can log in.
 
 ## How the pieces work
 
@@ -214,26 +236,39 @@ follow-up queue five days later.
 
 Full interactive docs at `/docs`.
 
-## Deploy — all free tier
+## Deploy — all free tier, no card
+
+Google Cloud wants a billing account attached before it will run anything,
+even inside the free tier. This path avoids that entirely: nothing here asks
+for a card.
+
+| Piece | Runs on | Free tier | Why this one |
+|---|---|---|---|
+| API | Vercel Functions | Hobby, 300s max | the request path is short; only the pipeline is slow |
+| Dashboard | Vercel | Hobby, personal | same project, same region |
+| Database | Supabase Postgres | 500 MB | pauses after 7 idle days — the daily cron prevents that |
+| Daily pipeline | GitHub Actions | free on public repos | scoring takes ~14 min, which no serverless function allows |
+| Gemini / Telegram / Hunter | — | free | within the caps in Settings |
 
 ```bash
-cp deploy/env.deploy.example deploy/env.deploy   # fill it in
-./deploy/deploy.sh                               # Cloud Run + Cloud Scheduler
-cd web && npx vercel --prod                      # dashboard
+cd api && npx vercel --prod        # API
+cd web && npx vercel --prod        # dashboard
 ```
 
-Use a **personal** Google account for the GCP project and the Gmail OAuth.
+Two things are easy to get wrong:
 
-| Service | Free tier | Usage here |
-|---|---|---|
-| Cloud Run | 2M req, 180k vCPU-s/mo | scales to zero; a daily run is nothing |
-| Cloud Scheduler | 3 jobs | uses exactly 2 |
-| Supabase | 500 MB Postgres | pauses after 7 idle days — the daily cron prevents that |
-| Vercel | Hobby | personal, non-commercial |
-| Gemini / Telegram / Gmail | free | within the caps above |
+- **Use the session pooler, not the direct database host.** Supabase's
+  `db.<ref>.supabase.co` has no A record — it is IPv6-only, and neither Vercel
+  nor GitHub Actions has IPv6. It works locally and times out in production.
+- **Scheduled workflows only run from the default branch.** `pipeline.yml`
+  sitting on a feature branch is invisible to GitHub; the cron is dead until
+  it lands on `main`.
 
-A billing account must be attached to the GCP project even for the free tier.
-Set a $1 budget alert if that makes you nervous.
+Functions are pinned to `bom1` so they sit beside the database rather than in
+Vercel's default US region.
+
+`deploy/deploy.sh` still deploys the older Cloud Run topology if you want it;
+it refuses to run from a work Google account.
 
 ## Schema changes
 
